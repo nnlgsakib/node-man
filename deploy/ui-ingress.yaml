@@ -1,0 +1,15 @@
+# The dashboard on HTTPS at your domain (set the host twice; DNS A record to the edge server).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: node-man-ui
+  namespace: node-man
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+spec:
+  tls: [{hosts: [dashboard.example.org]}]
+  rules:
+    - host: dashboard.example.org
+      http:
+        paths: [{path: /, pathType: Prefix, backend: {service: {name: node-man-ui, port: {number: 80}}}}]

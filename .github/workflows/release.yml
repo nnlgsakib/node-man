@@ -1,5 +1,5 @@
 # Push a tag v1.2.3 (v1.2.3-rc.1: a pre-release): tests, image ghcr.io/<owner>/node-man:1.2.3
-# (and 1.2, latest), and a GitHub Release with node-man.yaml (CRDs + operator, pinned to 1.2.3).
+# (and 1.2, latest), and a GitHub Release with node-man.yaml (CRDs, operator, dashboard; pinned to 1.2.3).
 name: release
 on:
   push: {tags: ['v*']}
@@ -34,7 +34,7 @@ jobs:
         # a pinned image: a new release changes the node pods' template, so they roll (one at a time)
         run: |
           img=ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}
-          { cat deploy/crds/*.yaml; echo ---; sed "s#ghcr.io/nnlgsakib/node-man:latest#$img#g" deploy/operator.yaml; } > node-man.yaml
+          { cat deploy/crds/*.yaml; echo ---; sed "s#ghcr.io/nnlgsakib/node-man:latest#$img#g" deploy/operator.yaml; echo ---; sed "s#ghcr.io/nnlgsakib/node-man:latest#$img#g" deploy/ui.yaml; } > node-man.yaml
           grep -q "$img" node-man.yaml
       - uses: softprops/action-gh-release@v3
         with:

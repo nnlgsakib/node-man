@@ -1,0 +1,390 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	v1 "github.com/nnlgsakib/node-man/api/v1alpha1"
+	"github.com/nnlgsakib/node-man/chains"
+)
+
+// A network is a namespace with a Chain: its nodes, keys, endpoints and explorer live there.
+// Its kind (chains/<kind>) says how to make it and its explorer.
+const kindAnnotation = "node-man.io/kind"
+
+type kind struct {
+	Name     string
+	Chain    v1.Chain
+	Explorer string // template, empty: none
+	Net      struct {
+		Generator struct {
+			Image, Out, Admin, Genesis string
+			Args, Keep                 []string
+		}
+		Profiles map[string]struct {
+			Profile string
+			ChainID string `json:"chainId"`
+			Vars    map[string]string
+		}
+	}
+}
+
+func loadKind(name string) (*kind, error) {
+	k := &kind{Name: name}
+	b, err := fs.ReadFile(chains.FS, name+"/chain.yaml")
+	if err != nil {
+		return nil, fmt.Errorf("no chain kind %q", name)
+	}
+	if err := yaml.Unmarshal(b, &k.Chain); err != nil {
+		return nil, err
+	}
+	if b, err := fs.ReadFile(chains.FS, name+"/network.yaml"); err == nil {
+		if err := yaml.Unmarshal(b, &k.Net); err != nil {
+			return nil, err
+		}
+	}
+	if b, err := fs.ReadFile(chains.FS, name+"/explorer.yaml"); err == nil {
+		k.Explorer = string(b)
+	}
+	return k, nil
+}
+
+func kindOf(c *v1.Chain) string {
+	if k := c.Annotations[kindAnnotation]; k != "" {
+		return k
+	}
+	return "nira" // ponytail: networks made before kinds; the only kind so far
+}
+
+func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
+	dirs, _ := fs.ReadDir(chains.FS, ".")
+	type out struct {
+		Name     string
+		Roles    []string
+		Profiles map[string]string // profile: default chain ID
+		Explorer bool
+		Image    string
+	}
+	var res []out
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		k, err := loadKind(d.Name())
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		o := out{Name: k.Name, Explorer: k.Explorer != "", Image: k.Chain.Spec.Image, Profiles: map[string]string{}}
+		for r := range k.Chain.Spec.Roles {
+			o.Roles = append(o.Roles, r)
+		}
+		sort.Strings(o.Roles)
+		for p, v := range k.Net.Profiles {
+			o.Profiles[p] = v.ChainID
+		}
+		res = append(res, o)
+	}
+	reply(w, res, nil)
+}
+
+type nodeInfo struct {
+	Name, Role, Host, Phase, Held, Image, PendingUpgrade, Storage string
+	Height, Peers, ValidatorStatus                                string
+	Hold, Outdated, CatchingUp                                    bool
+	Restarts                                                      int32
+	Alerts                                                        []string
+	Fields                                                        map[string]string
+	Since                                                         *metav1.Time
+}
+
+func infoOf(n *v1.Node) nodeInfo {
+	f := n.Status.Fields
+	return nodeInfo{Name: n.Name, Role: n.Spec.Role, Host: n.Spec.Host, Phase: n.Status.Phase, Held: n.Status.Held,
+		Image: n.Status.Image, PendingUpgrade: n.Status.PendingUpgrade, Storage: n.Spec.Storage, Height: f["height"],
+		Peers: f["peers"], ValidatorStatus: f["validatorStatus"], Hold: n.Spec.Hold, Outdated: n.Status.Outdated,
+		CatchingUp: f["catchingUp"] == "true", Restarts: n.Status.Restarts, Alerts: n.Status.Alerts, Fields: f,
+		Since: n.Status.PhaseSince}
+}
+
+type netSummary struct {
+	Namespace, Chain, Kind, Image, ChainID string
+	Nodes, Running, Alerts, Validators     int
+	Height                                 int64
+	Explorer                               bool
+	Endpoints                              []v1.Endpoint
+}
+
+func summary(c *v1.Chain, nodes []v1.Node) netSummary {
+	sm := netSummary{Namespace: c.Namespace, Chain: c.Name, Kind: kindOf(c), Image: c.Spec.Image,
+		ChainID: c.Spec.Vars["chainId"], Endpoints: c.Spec.Endpoints}
+	for _, n := range nodes {
+		if n.Namespace != c.Namespace || n.Spec.Chain != c.Name {
+			continue
+		}
+		sm.Nodes++
+		if n.Status.Phase == "Running" {
+			sm.Running++
+		}
+		if c.Spec.Roles[n.Spec.Role].Signer {
+			sm.Validators++
+		}
+		sm.Alerts += len(n.Status.Alerts)
+		if h, err := strconv.ParseInt(n.Status.Fields["height"], 10, 64); err == nil && h > sm.Height {
+			sm.Height = h
+		}
+	}
+	return sm
+}
+
+func (s *Server) networks(w http.ResponseWriter, r *http.Request) {
+	var cs v1.ChainList
+	var ns v1.NodeList
+	if err := s.c.List(r.Context(), &cs); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if err := s.c.List(r.Context(), &ns); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	out := []netSummary{}
+	for i := range cs.Items {
+		sm := summary(&cs.Items[i], ns.Items)
+		sm.Explorer = s.hasExplorer(r, sm.Namespace)
+		out = append(out, sm)
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Namespace < out[b].Namespace })
+	reply(w, out, nil)
+}
+
+// chainIn: the network's Chain (one per namespace).
+func (s *Server) chainIn(r *http.Request, ns string) (*v1.Chain, error) {
+	var cs v1.ChainList
+	if err := s.c.List(r.Context(), &cs, client.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	if len(cs.Items) == 0 {
+		return nil, fmt.Errorf("no network %q", ns)
+	}
+	return &cs.Items[0], nil
+}
+
+func (s *Server) network(w http.ResponseWriter, r *http.Request) {
+	ns := r.PathValue("ns")
+	c, err := s.chainIn(r, ns)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	var nl v1.NodeList
+	if err := s.c.List(r.Context(), &nl, client.InNamespace(ns)); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	nodes := []nodeInfo{}
+	for i := range nl.Items {
+		nodes = append(nodes, infoOf(&nl.Items[i]))
+	}
+	sort.Slice(nodes, func(a, b int) bool { return nodes[a].Name < nodes[b].Name })
+	var roles []string
+	for r := range c.Spec.Roles {
+		roles = append(roles, r)
+	}
+	sort.Strings(roles)
+	var ev corev1.EventList
+	s.c.List(r.Context(), &ev, client.InNamespace(ns))
+	sort.Slice(ev.Items, func(a, b int) bool { return evTime(&ev.Items[a]).After(evTime(&ev.Items[b])) })
+	type event struct {
+		Time                          time.Time
+		Type, Object, Reason, Message string
+	}
+	events := []event{}
+	for _, e := range ev.Items[:min(len(ev.Items), 40)] {
+		events = append(events, event{evTime(&e), e.Type, e.InvolvedObject.Kind + "/" + e.InvolvedObject.Name, e.Reason, e.Message})
+	}
+	sm := summary(c, nl.Items)
+	sm.Explorer = s.hasExplorer(r, ns)
+	reply(w, map[string]any{"summary": sm, "roles": roles, "nodes": nodes, "events": events,
+		"chain": map[string]any{"image": c.Spec.Image, "upgrades": c.Spec.Upgrades, "endpoints": c.Spec.Endpoints,
+			"ingress": c.Spec.Ingress, "vars": c.Spec.Vars}}, nil)
+}
+
+func evTime(e *corev1.Event) time.Time {
+	if !e.LastTimestamp.IsZero() {
+		return e.LastTimestamp.Time
+	}
+	if !e.EventTime.IsZero() {
+		return e.EventTime.Time
+	}
+	return e.CreationTimestamp.Time
+}
+
+// updateChain: the network's node software (image), its upgrades and its public endpoints. Each
+// field given replaces the Chain's; node-man rolls the nodes (Rollout).
+func (s *Server) updateChain(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Image     *string
+		Upgrades  *[]v1.Upgrade
+		Endpoints *[]v1.Endpoint
+		Ingress   *v1.Ingress
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	c, err := s.chainIn(r, r.PathValue("ns"))
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if in.Image != nil && *in.Image != "" {
+		c.Spec.Image = *in.Image
+	}
+	if in.Upgrades != nil {
+		c.Spec.Upgrades = *in.Upgrades
+	}
+	if in.Endpoints != nil {
+		c.Spec.Endpoints = *in.Endpoints
+	}
+	if in.Ingress != nil {
+		c.Spec.Ingress = in.Ingress
+		for _, v := range in.Ingress.Annotations {
+			if v == c.Namespace+"-ratelimit@kubernetescrd" {
+				if err := s.rateLimit(r.Context(), c.Namespace); err != nil {
+					reply(w, nil, err)
+					return
+				}
+			}
+		}
+	}
+	reply(w, "ok", s.c.Update(r.Context(), c))
+}
+
+// rateLimit: Traefik's rate limit for the network's endpoints (deploy/https/ratelimit.yaml).
+func (s *Server) rateLimit(ctx context.Context, ns string) error {
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+		"metadata": map[string]any{"name": "ratelimit", "namespace": ns},
+		"spec":     map[string]any{"rateLimit": map[string]any{"average": int64(20), "burst": int64(50), "period": "1s"}},
+	}}
+	return s.c.Patch(ctx, u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership)
+}
+
+func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name, Role, Host, Storage, BootstrapFrom string
+		Public                                   []string
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ns := r.PathValue("ns")
+	c, err := s.chainIn(r, ns)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if errs := validation.IsDNS1123Label(in.Name); len(errs) > 0 {
+		bad(w, "name: "+strings.Join(errs, ", "))
+		return
+	}
+	if _, ok := c.Spec.Roles[in.Role]; !ok {
+		bad(w, "unknown role "+in.Role)
+		return
+	}
+	var host corev1.Node
+	if err := s.c.Get(r.Context(), client.ObjectKey{Name: in.Host}, &host); err != nil {
+		bad(w, "no server "+in.Host)
+		return
+	}
+	n := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: in.Name, Namespace: ns},
+		Spec: v1.NodeSpec{Chain: c.Name, Role: in.Role, Host: in.Host, Storage: in.Storage, Public: in.Public}}
+	if in.BootstrapFrom != "" {
+		n.Spec.Bootstrap = &v1.Bootstrap{From: in.BootstrapFrom}
+	}
+	reply(w, "ok", s.c.Create(r.Context(), n))
+}
+
+// deleteNode: the Node goes (pod, service); its data volume too only with wipe=1. A keys
+// Secret is never deleted here.
+func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
+	ns, name := r.PathValue("ns"), r.PathValue("name")
+	n := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
+	if err := s.c.Delete(r.Context(), n); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if r.URL.Query().Get("wipe") == "1" {
+		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-" + name + "-0", Namespace: ns}}
+		if err := s.c.Delete(r.Context(), pvc); err != nil && !apierrors.IsNotFound(err) {
+			reply(w, nil, err)
+			return
+		}
+	}
+	reply(w, "ok", nil)
+}
+
+func (s *Server) nodeAction(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC().Format(time.RFC3339)
+	patch, ok := map[string]any{
+		"hold":    map[string]any{"spec": map[string]any{"hold": true}},
+		"unhold":  map[string]any{"spec": map[string]any{"hold": false}},
+		"restart": map[string]any{"metadata": map[string]any{"annotations": map[string]string{"node-man.io/restart": now}}},
+		"release": map[string]any{"metadata": map[string]any{"annotations": map[string]string{"node-man.io/release": now}}},
+	}[r.PathValue("action")]
+	if !ok {
+		bad(w, "actions: hold, unhold, restart, release")
+		return
+	}
+	p, _ := json.Marshal(patch)
+	n := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: r.PathValue("name"), Namespace: r.PathValue("ns")}}
+	reply(w, "ok", s.c.Patch(r.Context(), n, client.RawPatch("application/merge-patch+json", p)))
+}
+
+// nodeLogs: the node software's output (?tail=N, &follow=1 streams it).
+func (s *Server) nodeLogs(w http.ResponseWriter, r *http.Request) {
+	tail, _ := strconv.ParseInt(r.URL.Query().Get("tail"), 10, 64)
+	if tail <= 0 || tail > 5000 {
+		tail = 300
+	}
+	opt := &corev1.PodLogOptions{Container: "node", TailLines: &tail, Follow: r.URL.Query().Get("follow") == "1"}
+	rc, err := s.cs.CoreV1().Pods(r.PathValue("ns")).GetLogs(r.PathValue("name")+"-0", opt).Stream(r.Context())
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	defer rc.Close()
+	io.Copy(newStream(w), rc)
+}
+
+// deleteNetwork: the whole namespace (nodes, keys, data, explorer). Only a namespace holding a
+// Chain, and only with ?confirm=<its name>.
+func (s *Server) deleteNetwork(w http.ResponseWriter, r *http.Request) {
+	ns := r.PathValue("ns")
+	if _, err := s.chainIn(r, ns); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if r.URL.Query().Get("confirm") != ns || slices.Contains([]string{"default", "kube-system", s.ns}, ns) {
+		bad(w, "confirm with the network's name")
+		return
+	}
+	reply(w, "ok", s.c.Delete(r.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}))
+}

@@ -1,7 +1,6 @@
 /bin/
 *.key
 home.tgz
-headlamp/node_modules/
-headlamp/dist/
-headlamp/.eslintcache
-headlamp/.vscode/
+/internal/ui/web/dist/*
+!/internal/ui/web/dist/.keep
+/internal/ui/web/node_modules/

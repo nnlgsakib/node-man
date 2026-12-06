@@ -1,0 +1,16 @@
+# The dashboard's "New network" for Nira. A Job runs the generator (scripts/localnet.py of
+# nira-node): the genesis and the homes of the genesis validators go straight into Secrets, so the
+# keys never leave the cluster.
+generator:
+  image: ghcr.io/nnlgsakib/nira-gen:0.1.1
+  # templated: .Validators .Profile .ChainID
+  args: [--out, /out/net, --nodes, "{{.Validators}}", --docker, --profile, "{{.Profile}}", --chain-id, "{{.ChainID}}"]
+  out: /out/net                     # where it writes (a fresh directory under /out, the shared volume)
+  admin: --admin                    # with the admin address given; none: a new key (kept, below)
+  genesis: node0/config/genesis.json  # under out; node0, node1, ...: validator homes
+  keep: [admin.key, node*/operator.key] # into Secret network-keys
+# Network profiles: the generator's profile, the default chain ID, Chain vars.
+profiles:
+  devnet: {profile: devnet, chainId: nira_9988991-1, vars: {timeoutCommit: 1s}}
+  testnet: {profile: mainnet, chainId: nira_9988992-1, vars: {timeoutCommit: 2s}}
+  mainnet: {profile: mainnet, chainId: "", vars: {timeoutCommit: 2s}}

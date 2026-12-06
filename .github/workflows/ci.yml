@@ -16,6 +16,6 @@ jobs:
       - run: go test ./...
       - uses: actions/setup-node@v7
         with: {node-version: 22}
-      - name: Headlamp plugin
-        working-directory: headlamp
+      - name: Dashboard web app
+        working-directory: internal/ui/web
         run: npm ci --no-audit --no-fund && npm run build

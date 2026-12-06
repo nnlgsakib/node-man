@@ -3,7 +3,8 @@
 //	node-man operator        the controller (deploy/operator.yaml)
 //	node-man supervise       a node pod's main process (started by the operator's pods)
 //	node-man install <path>  copy this binary (init container of node pods)
-//	node-man plugin <dir>    copy the Headlamp plugin into <dir> (init container of Headlamp)
+//	node-man ui              the dashboard (deploy/ui.yaml)
+//	node-man load-network    a new network's keys into Secrets (the dashboard's generator Job)
 package main
 
 import (
@@ -13,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -25,11 +25,12 @@ import (
 	v1 "github.com/nnlgsakib/node-man/api/v1alpha1"
 	"github.com/nnlgsakib/node-man/internal/operator"
 	"github.com/nnlgsakib/node-man/internal/supervisor"
+	"github.com/nnlgsakib/node-man/internal/ui"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: node-man operator|supervise|install <path>")
+		fmt.Fprintln(os.Stderr, "usage: node-man operator|supervise|ui|install <path>")
 		os.Exit(2)
 	}
 	var err error
@@ -46,8 +47,12 @@ func main() {
 		}
 	case "install":
 		err = install(os.Args[2])
-	case "plugin": // the Headlamp plugin, into Headlamp's plugins directory
-		err = os.CopyFS(filepath.Join(os.Args[2], "node-man"), os.DirFS("/headlamp-plugin"))
+	case "ui":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		err = ui.Run(ctx)
+	case "load-network":
+		err = ui.LoadNetwork(context.Background(), os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

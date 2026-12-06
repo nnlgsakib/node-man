@@ -1,0 +1,275 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"text/template"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	v1 "github.com/nnlgsakib/node-man/api/v1alpha1"
+)
+
+// The explorer: the chain kind's explorer.yaml, filled with these values and applied in the
+// network's namespace. The values are kept on its Ingress, so an update changes only what is
+// given. Its objects carry label node-man.io/app=explorer.
+type explorerValues struct {
+	Host, Port, RPCURL, Server, Archive, Title, Version, CertResolver string
+	ChainNumber                                                       string
+	Testnet                                                           bool
+}
+
+const (
+	appLabel     = "node-man.io/app"
+	valuesAnnot  = "node-man.io/explorer"
+	explorerName = "explorer" // its Ingress
+)
+
+func (s *Server) hasExplorer(r *http.Request, ns string) bool {
+	return s.c.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: explorerName}, &networkingv1.Ingress{}) == nil
+}
+
+func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
+	ns := r.PathValue("ns")
+	var ing networkingv1.Ingress
+	err := s.c.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: explorerName}, &ing)
+	if apierrors.IsNotFound(err) {
+		reply(w, map[string]any{"deployed": false}, nil)
+		return
+	}
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	var v explorerValues
+	json.Unmarshal([]byte(ing.Annotations[valuesAnnot]), &v)
+	if v.Host == "" && len(ing.Spec.Rules) > 0 { // deployed without the dashboard: what it runs
+		v.Host = ing.Spec.Rules[0].Host
+		var d appsv1.Deployment
+		if s.c.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: "explorer-backend"}, &d) == nil {
+			v.Server = d.Spec.Template.Spec.NodeSelector["kubernetes.io/hostname"]
+			if img := d.Spec.Template.Spec.Containers[0].Image; strings.Contains(img, ":") {
+				v.Version = img[strings.LastIndex(img, ":")+1:]
+			}
+		}
+	}
+	type part struct {
+		Name          string
+		Ready, Wanted int32
+	}
+	var parts []part
+	var ds appsv1.DeploymentList
+	var ss appsv1.StatefulSetList
+	s.c.List(r.Context(), &ds, client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"})
+	s.c.List(r.Context(), &ss, client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"})
+	for _, d := range ds.Items {
+		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas})
+	}
+	for _, d := range ss.Items {
+		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas})
+	}
+	// indexing, from the backend itself
+	stats := map[string]any{}
+	hc := &http.Client{Timeout: 3 * time.Second}
+	for _, p := range []string{"stats", "main-page/indexing-status"} {
+		if res, err := hc.Get(fmt.Sprintf("http://explorer-backend.%s.svc:4000/api/v2/%s", ns, p)); err == nil {
+			json.NewDecoder(res.Body).Decode(&stats)
+			res.Body.Close()
+		}
+	}
+	url := "https://" + v.Host
+	if v.Port != "" {
+		url += ":" + v.Port
+	}
+	reply(w, map[string]any{"deployed": true, "values": v, "parts": parts, "url": url, "stats": map[string]any{
+		"blocks": stats["total_blocks"], "transactions": stats["total_transactions"],
+		"indexedBlocks": stats["indexed_blocks_ratio"], "finished": stats["finished_indexing_blocks"]}}, nil)
+}
+
+// deployExplorer: deploy, or update with the values given (empty keeps the current one).
+func (s *Server) deployExplorer(w http.ResponseWriter, r *http.Request) {
+	var in explorerValues
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ctx, ns := r.Context(), r.PathValue("ns")
+	c, err := s.chainIn(r, ns)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	k, err := loadKind(kindOf(c))
+	if err != nil || k.Explorer == "" {
+		bad(w, "this chain kind has no explorer")
+		return
+	}
+	// current values, then the ones given
+	var v explorerValues
+	var ing networkingv1.Ingress
+	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: explorerName}, &ing) == nil {
+		json.Unmarshal([]byte(ing.Annotations[valuesAnnot]), &v)
+	}
+	var cur, given map[string]any
+	b, _ := json.Marshal(v)
+	json.Unmarshal(b, &cur)
+	b, _ = json.Marshal(in)
+	json.Unmarshal(b, &given)
+	for key, x := range given {
+		if x != "" && x != false {
+			cur[key] = x
+		}
+	}
+	cur["Testnet"] = in.Testnet
+	b, _ = json.Marshal(cur)
+	json.Unmarshal(b, &v)
+	// defaults from the network
+	if v.Archive == "" {
+		var nl v1.NodeList
+		s.c.List(ctx, &nl, client.InNamespace(ns))
+		for _, n := range nl.Items {
+			if n.Spec.Role == "archive" {
+				v.Archive = n.Name
+				if v.Server == "" {
+					v.Server = n.Spec.Host
+				}
+			}
+		}
+	}
+	if v.Archive == "" {
+		bad(w, "the explorer reads an archive node: add one (role archive) first")
+		return
+	}
+	if v.Version == "" {
+		v.Version = "0.1.0"
+	}
+	if v.Title == "" {
+		v.Title = ns
+	}
+	if v.ChainNumber == "" { // nira_9988991-1: 9988991
+		if m := regexp.MustCompile(`_(\d+)-`).FindStringSubmatch(c.Spec.Vars["chainId"]); m != nil {
+			v.ChainNumber = m[1]
+		}
+	}
+	if v.RPCURL == "" {
+		for _, e := range c.Spec.Endpoints {
+			if e.Port == "evm" {
+				v.RPCURL = "https://" + e.Host
+				if v.Port != "" {
+					v.RPCURL += ":" + v.Port
+				}
+			}
+		}
+	}
+	if v.Host == "" || v.Server == "" {
+		bad(w, "host and server are needed")
+		return
+	}
+	if err := s.applyExplorer(ctx, ns, k.Explorer, v); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	reply(w, v, nil)
+}
+
+func (s *Server) applyExplorer(ctx context.Context, ns, tmpl string, v explorerValues) error {
+	// its secrets, once
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "explorer", Namespace: ns}, Data: map[string][]byte{
+		"db-password": []byte(randHex(24)), "secret-key-base": []byte(randHex(64))}}
+	if err := s.c.Create(ctx, sec); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	t, err := template.New("explorer").Parse(tmpl)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, v); err != nil {
+		return err
+	}
+	vals, _ := json.Marshal(v)
+	for _, doc := range strings.Split(buf.String(), "\n---\n") {
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
+			return err
+		}
+		if m == nil {
+			continue
+		}
+		u := &unstructured.Unstructured{Object: m}
+		u.SetNamespace(ns)
+		l := u.GetLabels()
+		if l == nil {
+			l = map[string]string{}
+		}
+		l[appLabel] = "explorer"
+		u.SetLabels(l)
+		if u.GetKind() == "Ingress" {
+			a := u.GetAnnotations()
+			a[valuesAnnot] = string(vals)
+			u.SetAnnotations(a)
+		}
+		// pods carry the label too (status, restart)
+		if tl, ok, _ := unstructured.NestedStringMap(m, "spec", "template", "metadata", "labels"); ok {
+			tl[appLabel] = "explorer"
+			unstructured.SetNestedStringMap(m, tl, "spec", "template", "metadata", "labels")
+		}
+		if err := s.c.Patch(ctx, u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership); err != nil {
+			return fmt.Errorf("%s %s: %w", u.GetKind(), u.GetName(), err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) restartExplorer(w http.ResponseWriter, r *http.Request) {
+	var ds appsv1.DeploymentList
+	if err := s.c.List(r.Context(), &ds, client.InNamespace(r.PathValue("ns")), client.MatchingLabels{appLabel: "explorer"}); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	p := []byte(fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"node-man.io/restartedAt":%q}}}}}`, time.Now().UTC().Format(time.RFC3339)))
+	for i := range ds.Items {
+		if err := s.c.Patch(r.Context(), &ds.Items[i], client.RawPatch("application/merge-patch+json", p)); err != nil {
+			reply(w, nil, err)
+			return
+		}
+	}
+	reply(w, "ok", nil)
+}
+
+// deleteExplorer: its workloads, services and ingress; its database volume too only with wipe=1.
+func (s *Server) deleteExplorer(w http.ResponseWriter, r *http.Request) {
+	ctx, ns := r.Context(), r.PathValue("ns")
+	sel := []client.DeleteAllOfOption{client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"}}
+	for _, o := range []client.Object{&appsv1.Deployment{}, &appsv1.StatefulSet{}, &networkingv1.Ingress{}} {
+		if err := s.c.DeleteAllOf(ctx, o, sel...); err != nil {
+			reply(w, nil, err)
+			return
+		}
+	}
+	var svcs corev1.ServiceList // services: no DeleteAllOf
+	s.c.List(ctx, &svcs, client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"})
+	for i := range svcs.Items {
+		s.c.Delete(ctx, &svcs.Items[i])
+	}
+	if r.URL.Query().Get("wipe") == "1" {
+		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-explorer-db-0", Namespace: ns}}
+		if err := s.c.Delete(ctx, pvc); err != nil && !apierrors.IsNotFound(err) {
+			reply(w, nil, err)
+			return
+		}
+	}
+	reply(w, "ok", nil)
+}

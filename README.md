@@ -199,23 +199,36 @@ wrong token gives 401; the chain's RPC stays open.
 
 ## Dashboard
 
-Headlamp with the node-man plugin (sidebar **node-man**: Nodes, Chains):
+`node-man ui`, in the release bundle (`deploy/ui.yaml`): one admin, password and authenticator
+app. From it:
+
+- **Servers**: add a VPS with its SSH password or key (used once, not stored; it installs the k3s
+  agent and joins the cluster), see CPU, memory and disk (last hour), stop new nodes on one,
+  remove an empty one.
+- **Networks**: create one (devnet, testnet, mainnet profile; genesis and keys made inside the
+  cluster, never leaving it), with its validators spread over servers and its RPC and archive
+  nodes; delete one (typed name).
+- **Nodes**: add (role, server, disk, start from a copy of another node), logs (live), restart,
+  maintenance stop and start, release a safety stop, delete (optionally its data).
+- **Explorer**: deploy, update, restart, remove; its indexing state.
+- **Public endpoints**: addresses per role and port, Let's Encrypt, rate limit.
+- **Software**: roll out a new image (one node at a time), schedule upgrades at a height.
 
 ```bash
-helm repo add headlamp https://kubernetes-sigs.github.io/headlamp/
-helm upgrade --install headlamp headlamp/headlamp -n kube-system -f deploy/headlamp/values.yaml
+kubectl apply -f deploy/ui.yaml                    # in node-man.yaml already
+kubectl -n node-man logs deploy/node-man-ui        # setup token, printed once
+# HTTPS at your domain: set the host in deploy/ui-ingress.yaml, then apply it
 ```
 
-- Nodes: phase, height, peers, hold, image, the upgrade it waits for, alerts. A node's page adds
-  its status fields, events and a link to its pod (logs, shell), and the actions: maintenance
-  stop / end maintenance, restart, and release (only for a guard hold, with the double-sign
-  warning). Each asks first.
-- Chains: image, health, snapshots, upgrades, and the chain's nodes.
+Open it, enter the setup token and a password, scan the QR code with an authenticator app. Then
+in **Settings** give the cluster address (`https://<first server IP>:6443`) and the join token
+(`/var/lib/rancher/k3s/server/node-token` on the first server) so new servers can join.
 
-Logins: `deploy/headlamp/user.yaml` makes a team member's account (edit the name) that sees
-chains, nodes, pods, logs and events and may run the node actions, nothing else (no Secrets, no
-shell). `kubectl -n node-man create token <name> --duration=720h` gives the token to paste.
+The dashboard runs as cluster-admin; keep it behind HTTPS. Sessions last 12 hours; 5 wrong logins
+from one address lock it for 10 minutes. Lost the authenticator: remove `password` and `totp`
+from Secret `node-man-ui`, restart the dashboard, set it up again.
 
+The frontend (React, `internal/ui/web`) is built into the binary by the Dockerfile.
 ## Public endpoints and HTTPS
 
 ```yaml
@@ -329,5 +342,5 @@ Prometheus and the Grafana dashboard; the explorer indexing the chain behind HTT
 
 1. ~~Faults and alerts~~ (done).
 2. ~~Upgrades and snapshots; supervisor port secured~~ (done).
-3. ~~Dashboard plugin (Headlamp) with node actions~~ (done).
+3. ~~Dashboard with node actions~~ (done; own dashboard, `node-man ui`).
 4. ~~Explorer, HTTPS endpoints and monitoring~~ (done).

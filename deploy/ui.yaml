@@ -1,0 +1,43 @@
+# node-man dashboard (node-man ui): servers, networks, nodes, explorers. After deploy/operator.yaml:
+#   kubectl apply -f deploy/ui.yaml
+#   kubectl -n node-man logs deploy/node-man-ui     # the one-time setup token
+# then open it (deploy/ui-ingress.yaml for HTTPS on your domain) and create the admin account.
+# It acts as cluster-admin: it makes namespaces, keys and server changes. Its login is a password
+# and an authenticator app; keep it behind HTTPS.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: node-man-ui, namespace: node-man}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: node-man-ui}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects: [{kind: ServiceAccount, name: node-man-ui, namespace: node-man}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: node-man-ui, namespace: node-man}
+spec:
+  replicas: 1   # sessions and login limits are in memory
+  selector: {matchLabels: {app: node-man-ui}}
+  template:
+    metadata: {labels: {app: node-man-ui}}
+    spec:
+      serviceAccountName: node-man-ui
+      containers:
+        - name: ui
+          image: ghcr.io/nnlgsakib/node-man:latest
+          args: [ui]
+          env:
+            - {name: NODE_MAN_IMAGE, value: ghcr.io/nnlgsakib/node-man:latest}   # runs the network generator's loader
+            - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /api/state, port: 8080}}
+          resources: {requests: {cpu: 20m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: node-man-ui, namespace: node-man}
+spec:
+  selector: {app: node-man-ui}
+  ports: [{port: 80, targetPort: http}]

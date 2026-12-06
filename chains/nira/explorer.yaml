@@ -1,13 +1,7 @@
-# Nira explorer (Blockscout fork, github.com/nnlgsakib/nira-explorer) in the chain's namespace,
-# reading the archive node (full history, debug/trace APIs). Before applying:
-#   - replace explorer.example.org and rpc.example.org (your hosts) and vps1 (the server);
-#   - kubectl -n <ns> create secret generic explorer \
-#       --from-literal=db-password="$(openssl rand -hex 24)" \
-#       --from-literal=secret-key-base="$(openssl rand -hex 64)"
-#   - optional, genesis accounts in the explorer: the network generator's chainspec.json,
-#     kubectl -n <ns> create configmap nira-chainspec --from-file=chainspec.json
-#   - kubectl -n <ns> apply -f chains/nira/explorer.yaml
-# Images: releases of github.com/nnlgsakib/nira-explorer (tag v1.2.3: image tag 1.2.3).
+# Nira explorer (Blockscout fork, github.com/nnlgsakib/nira-explorer): Postgres, the contract
+# verifier, backend and frontend, reading an archive node, on one HTTPS host. A template: the
+# dashboard fills it (Explorer, Deploy). Values: .Host .Port (public HTTPS port, empty: 443)
+# .RPCURL .Server .Archive .Title .ChainNumber .Testnet .Version .CertResolver
 apiVersion: v1
 kind: Service
 metadata: {name: explorer-db}
@@ -25,7 +19,7 @@ spec:
   template:
     metadata: {labels: {app: explorer-db}}
     spec:
-      nodeSelector: {kubernetes.io/hostname: vps1}   # the explorer's server
+      nodeSelector: {kubernetes.io/hostname: "{{.Server}}"}
       containers:
         - name: postgres
           image: postgres:17
@@ -84,20 +78,20 @@ spec:
   template:
     metadata: {labels: {app: explorer-backend}}
     spec:
-      nodeSelector: {kubernetes.io/hostname: vps1}
+      nodeSelector: {kubernetes.io/hostname: "{{.Server}}"}
       containers:
         - name: blockscout
-          image: ghcr.io/nnlgsakib/nira-blockscout:0.1.0
+          image: ghcr.io/nnlgsakib/nira-blockscout:{{.Version}}
           command: [sh, -c, 'bin/blockscout eval "Elixir.Explorer.ReleaseTasks.create_and_migrate()" && exec bin/blockscout start']
           env:
             - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: explorer, key: db-password}}}
             - {name: DATABASE_URL, value: "postgresql://blockscout:$(DB_PASSWORD)@explorer-db:5432/blockscout"}
             - {name: SECRET_KEY_BASE, valueFrom: {secretKeyRef: {name: explorer, key: secret-key-base}}}
             - {name: ETHEREUM_JSONRPC_VARIANT, value: geth}
-            - {name: ETHEREUM_JSONRPC_HTTP_URL, value: "http://archive0:8545"}
-            - {name: ETHEREUM_JSONRPC_TRACE_URL, value: "http://archive0:8545"}
-            - {name: ETHEREUM_JSONRPC_WS_URL, value: "ws://archive0:8546"}
-            - {name: NIRA_REST_URL, value: "http://archive0:1317/nira/v1"}   # served as /api/v2/nira/*
+            - {name: ETHEREUM_JSONRPC_HTTP_URL, value: "http://{{.Archive}}:8545"}
+            - {name: ETHEREUM_JSONRPC_TRACE_URL, value: "http://{{.Archive}}:8545"}
+            - {name: ETHEREUM_JSONRPC_WS_URL, value: "ws://{{.Archive}}:8546"}
+            - {name: NIRA_REST_URL, value: "http://{{.Archive}}:1317/nira/v1"}   # served as /api/v2/nira/*
             - {name: CHAIN_TYPE, value: default}
             - {name: FIRST_BLOCK, value: "1"}                               # CometBFT has no block 0
             - {name: INDEXER_DISABLE_EMPTY_BLOCKS_SANITIZER, value: "true"}  # see docs-site: Explorer
@@ -135,26 +129,32 @@ spec:
   template:
     metadata: {labels: {app: explorer-frontend}}
     spec:
-      nodeSelector: {kubernetes.io/hostname: vps1}
+      nodeSelector: {kubernetes.io/hostname: "{{.Server}}"}
       containers:
         - name: frontend
-          image: ghcr.io/nnlgsakib/nira-blockscout-frontend:0.1.0
+          image: ghcr.io/nnlgsakib/nira-blockscout-frontend:{{.Version}}
           env:   # the browser reaches the API on the same host (/api, /socket)
-            - {name: NEXT_PUBLIC_API_HOST, value: explorer.example.org}
+            - {name: NEXT_PUBLIC_API_HOST, value: "{{.Host}}"}
+            {{- if .Port}}
+            - {name: NEXT_PUBLIC_API_PORT, value: "{{.Port}}"}
+            {{- end}}
             - {name: NEXT_PUBLIC_API_PROTOCOL, value: https}
             - {name: NEXT_PUBLIC_API_WEBSOCKET_PROTOCOL, value: wss}
-            - {name: NEXT_PUBLIC_APP_HOST, value: explorer.example.org}
+            - {name: NEXT_PUBLIC_APP_HOST, value: "{{.Host}}"}
+            {{- if .Port}}
+            - {name: NEXT_PUBLIC_APP_PORT, value: "{{.Port}}"}
+            {{- end}}
             - {name: NEXT_PUBLIC_APP_PROTOCOL, value: https}
             - {name: NEXT_PUBLIC_AD_BANNER_PROVIDER, value: none}
             - {name: NEXT_PUBLIC_AD_TEXT_PROVIDER, value: none}
-            - {name: NEXT_PUBLIC_NETWORK_NAME, value: Nira testnet}
+            - {name: NEXT_PUBLIC_NETWORK_NAME, value: "{{.Title}}"}
             - {name: NEXT_PUBLIC_NETWORK_SHORT_NAME, value: Nira}
-            - {name: NEXT_PUBLIC_NETWORK_ID, value: "9988991"}
-            - {name: NEXT_PUBLIC_NETWORK_RPC_URL, value: "https://rpc.example.org"}
+            - {name: NEXT_PUBLIC_NETWORK_ID, value: "{{.ChainNumber}}"}
+            - {name: NEXT_PUBLIC_NETWORK_RPC_URL, value: "{{.RPCURL}}"}
             - {name: NEXT_PUBLIC_NETWORK_CURRENCY_NAME, value: NIRA}
             - {name: NEXT_PUBLIC_NETWORK_CURRENCY_SYMBOL, value: NIRA}
             - {name: NEXT_PUBLIC_NETWORK_CURRENCY_DECIMALS, value: "18"}
-            - {name: NEXT_PUBLIC_IS_TESTNET, value: "true"}
+            - {name: NEXT_PUBLIC_IS_TESTNET, value: "{{.Testnet}}"}
             - {name: NEXT_PUBLIC_VALIDATORS_CHAIN_TYPE, value: nira}
             - {name: NEXT_PUBLIC_COLOR_THEME_DEFAULT, value: dark}
           ports: [{containerPort: 3000}]
@@ -167,11 +167,13 @@ metadata:
   name: explorer
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
-    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+    {{- if .CertResolver}}
+    traefik.ingress.kubernetes.io/router.tls.certresolver: "{{.CertResolver}}"
+    {{- end}}
 spec:
-  tls: [{hosts: [explorer.example.org]}]
+  tls: [{hosts: ["{{.Host}}"]}]
   rules:
-    - host: explorer.example.org
+    - host: "{{.Host}}"
       http:
         paths:
           - {path: /api, pathType: Prefix, backend: {service: {name: explorer-backend, port: {number: 4000}}}}
