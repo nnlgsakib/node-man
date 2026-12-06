@@ -26,6 +26,12 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, delete]   # rollout: restarts outdated pods one at a time
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, watch, create, update, patch]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, list, watch, create, update, patch]
@@ -71,4 +77,5 @@ spec:
             - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
           # alerts (optional): Secret node-man-alerts with NODE_MAN_ALERT_URL and NODE_MAN_ALERT_BODY
           envFrom: [{secretRef: {name: node-man-alerts, optional: true}}]
+          ports: [{name: metrics, containerPort: 8080}]   # Prometheus: node_man_node_*
           resources: {requests: {cpu: 50m, memory: 64Mi}}

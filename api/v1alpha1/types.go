@@ -65,6 +65,24 @@ type ChainSpec struct {
 	Upgrades []Upgrade `json:"upgrades,omitempty"`
 	// What a node's snapshot holds, for new nodes to start from (Node bootstrap).
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
+	// Public endpoints: each a Service over the ready nodes of one role, and an HTTPS Ingress.
+	Endpoints []Endpoint `json:"endpoints,omitempty"`
+	// For the endpoints' Ingresses: class and annotations (the TLS certificate resolver, say).
+	Ingress *Ingress `json:"ingress,omitempty"`
+}
+
+type Endpoint struct {
+	Name string `json:"name"`
+	// Public host name, e.g. rpc.testnet.example.org.
+	Host string `json:"host"`
+	Role string `json:"role"`
+	// One of the chain's port names.
+	Port string `json:"port"`
+}
+
+type Ingress struct {
+	ClassName   string            `json:"className,omitempty"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type Upgrade struct {
@@ -219,6 +237,8 @@ type NodeStatus struct {
 	// Image the node runs, and the chain upgrade it still waits for.
 	Image          string `json:"image,omitempty"`
 	PendingUpgrade string `json:"pendingUpgrade,omitempty"`
+	// The pod runs an older pod template; the operator restarts it when it is its turn.
+	Outdated bool `json:"outdated,omitempty"`
 }
 
 // +kubebuilder:object:root=true

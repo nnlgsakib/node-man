@@ -1,0 +1,26 @@
+# What Prometheus scrapes: every node pod's port named "metrics" (the node software's own), and
+# the operator's per-node gauges (node_man_node_*).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: node-man-nodes, namespace: monitoring}
+spec:
+  namespaceSelector: {any: true}
+  selector: {matchExpressions: [{key: node-man.io/chain, operator: Exists}]}
+  podMetricsEndpoints:
+    - port: metrics
+      relabelings:
+        - {sourceLabels: [__meta_kubernetes_pod_label_node_man_io_chain], targetLabel: chain}
+        - {sourceLabels: [__meta_kubernetes_pod_label_node_man_io_node], targetLabel: node}
+        - {sourceLabels: [__meta_kubernetes_pod_label_node_man_io_role], targetLabel: role}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: node-man-operator, namespace: monitoring}
+spec:
+  namespaceSelector: {matchNames: [node-man]}
+  selector: {matchLabels: {app: node-man}}
+  podMetricsEndpoints:
+    - port: metrics
+      metricRelabelings:   # keep the node gauges' own labels (namespace, node) over the scrape target's
+        - {action: keep, sourceLabels: [__name__], regex: "node_man_.*"}
+      honorLabels: true

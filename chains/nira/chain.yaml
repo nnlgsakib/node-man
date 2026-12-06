@@ -61,6 +61,17 @@ spec:
   # (switch when the node reaches H-1, the last block the old software makes). A fix that does not
   # change consensus: {name: v1.0.1, image: nirachain/nirad:v1.0.1, mode: rolling}.
   upgrades: []
+  # Public endpoints (Service + HTTPS Ingress each; deploy/https). Set your hosts:
+  # ingress:
+  #   annotations:
+  #     traefik.ingress.kubernetes.io/router.entrypoints: websecure
+  #     traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+  #     traefik.ingress.kubernetes.io/router.middlewares: <namespace>-ratelimit@kubernetescrd
+  # endpoints:
+  #   - {name: rpc, host: rpc.example.org, role: rpc, port: evm}
+  #   - {name: ws, host: ws.example.org, role: rpc, port: evm-ws}
+  #   - {name: comet, host: comet.example.org, role: rpc, port: rpc}
+  #   - {name: api, host: api.example.org, role: rpc, port: rest}
   roles:
     validator: {signer: true}   # stuck: alert only, a person decides; upgraded last; no snapshots
     full: {onStuck: restart}

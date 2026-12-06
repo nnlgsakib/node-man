@@ -141,6 +141,10 @@ spec:
               lastExit:
                 format: int32
                 type: integer
+              outdated:
+                description: The pod runs an older pod template; the operator restarts
+                  it when it is its turn.
+                type: boolean
               pendingUpgrade:
                 type: string
               phase:

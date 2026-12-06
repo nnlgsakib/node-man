@@ -1,0 +1,31 @@
+# Prometheus + Grafana (kube-prometheus-stack). Alerts stay with node-man (no Alertmanager).
+#   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+#   kubectl create namespace monitoring
+#   kubectl -n monitoring create secret generic grafana-admin \
+#     --from-literal=admin-user=admin --from-literal=admin-password="$(openssl rand -base64 24)"
+#   helm upgrade --install mon prometheus-community/kube-prometheus-stack -n monitoring -f deploy/monitoring/values.yaml
+#   kubectl apply -f deploy/monitoring/scrape.yaml -f deploy/monitoring/dashboard.yaml
+alertmanager: {enabled: false}
+kubeEtcd: {enabled: false}                # k3s: not exposed
+kubeControllerManager: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
+prometheus:
+  prometheusSpec:
+    podMonitorSelectorNilUsesHelmValues: false     # pick up deploy/monitoring/scrape.yaml
+    serviceMonitorSelectorNilUsesHelmValues: false
+    retention: 30d
+    resources: {requests: {cpu: 100m, memory: 512Mi}}
+    storageSpec:
+      volumeClaimTemplate:
+        spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 20Gi}}}
+grafana:
+  admin: {existingSecret: grafana-admin, userKey: admin-user, passwordKey: admin-password}
+  persistence: {enabled: true, size: 2Gi}
+  ingress:
+    enabled: true
+    hosts: [grafana.example.org]
+    tls: [{hosts: [grafana.example.org]}]
+    annotations:
+      traefik.ingress.kubernetes.io/router.entrypoints: websecure
+      traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt

@@ -55,10 +55,12 @@ type Reconciler struct {
 	mu        sync.Mutex
 	sent      map[string][]string  // alerts sent per node (namespace/name)
 	restarted map[string]time.Time // last stuck restart per node
-	switched  map[string]time.Time // last image switch per chain (rolling upgrades)
+	rolled    map[string]time.Time // last pod restarted by rollout, per chain
+	started   time.Time            // no rollout until every node's status is fresh
 }
 
 func (r *Reconciler) Setup(mgr ctrl.Manager) error {
+	r.started = time.Now()
 	return ctrl.NewControllerManagedBy(mgr).For(&v1.Node{}).
 		Owns(&appsv1.StatefulSet{}).Owns(&corev1.Service{}).Owns(&corev1.ConfigMap{}).Owns(&networkingv1.NetworkPolicy{}).
 		Watches(&v1.Chain{}, handler.EnqueueRequestsFromMapFunc(r.nodesOf)).
@@ -82,6 +84,9 @@ func (r *Reconciler) nodesOf(ctx context.Context, o client.Object) []reconcile.R
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var n v1.Node
 	if err := r.Get(ctx, req.NamespacedName, &n); err != nil {
+		if apierrors.IsNotFound(err) {
+			dropGauges(req.Namespace, req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	var c v1.Chain
@@ -97,7 +102,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.List(ctx, &nodes, client.InNamespace(c.Namespace)); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.apply(ctx, &n, &c, nodes.Items); err != nil {
+	if err := r.apply(ctx, &n, &c); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.endpoints(ctx, &c); err != nil {
 		return ctrl.Result{}, err
 	}
 	peers, err := r.peers(ctx, &c, nodes.Items)
@@ -107,7 +115,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	oldPhase := n.Status.Phase
 	r.observe(ctx, &n, &c, peers)
 	r.health(ctx, &n, &c, nodes.Items, oldPhase)
+	if err := r.rollout(ctx, &n, &c, nodes.Items); err != nil {
+		return ctrl.Result{}, err
+	}
 	n.Status.Updated = metav1.Now()
+	setGauges(&n)
 	return ctrl.Result{RequeueAfter: poll}, client.IgnoreNotFound(r.Status().Update(ctx, &n))
 }
 
@@ -128,7 +140,7 @@ func firstOf(s ...string) string {
 }
 
 // apply makes the node's ConfigMap, Service and StatefulSet match the Node and its Chain.
-func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain, nodes []v1.Node) error {
+func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 	role := c.Spec.Roles[n.Spec.Role]
 	cfg := supervisor.Config{Name: n.Name, Role: n.Spec.Role, Namespace: n.Namespace, Home: home(c),
 		Vars: c.Spec.Vars, Init: c.Spec.Init, Identity: c.Spec.Identity, Genesis: c.Spec.Genesis,
@@ -194,27 +206,11 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain, nodes [
 					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: size}}},
 			}}
 		}
-		cur := ""
-		if cs := sts.Spec.Template.Spec.Containers; !sts.CreationTimestamp.IsZero() && len(cs) > 0 {
-			cur = cs[0].Image
-		}
-		_, settle, _ := healthOf(c)
-		key := c.Namespace + "/" + c.Name
-		r.mu.Lock()
-		img := image(c, n, nodes, cur, time.Since(r.switched[key]) >= max(settle, time.Minute))
-		if cur != "" && img != cur {
-			if r.switched == nil {
-				r.switched = map[string]time.Time{}
-			}
-			r.switched[key] = time.Now()
-			r.event(n, "Normal", "Upgrade", "image "+cur+" -> "+img)
-		}
-		r.mu.Unlock()
-		want, up := target(c, n)
-		n.Status.Image, n.Status.PendingUpgrade = img, ""
-		if img != want && up != nil {
-			n.Status.PendingUpgrade = up.Name
-		}
+		// OnDelete: Kubernetes never restarts the pod for a new template; the operator does, one
+		// node of the chain at a time (rollout), so a node-man release or a settings change does not
+		// stop every validator at once
+		sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
+		img, _ := target(c, n)
 		sts.Spec.Template = r.pod(n, c, labels, ports, img)
 		return controllerutil.SetControllerReference(n, sts, r.Scheme())
 	})

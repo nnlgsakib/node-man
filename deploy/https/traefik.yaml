@@ -1,0 +1,26 @@
+# HTTPS for the public endpoints: k3s's own Traefik gets Let's Encrypt certificates itself.
+# Set the email, then: kubectl apply -f deploy/https/traefik.yaml
+# DNS: each endpoint host (rpc.<domain>, ...) -> the public IP of the edge server below (A
+# records). Ports 80 and 443 open there; 80 is needed for the HTTP challenge.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata: {name: traefik, namespace: kube-system}
+spec:
+  valuesContent: |-
+    certificatesResolvers:
+      letsencrypt:
+        acme:
+          email: ops@example.org
+          storage: /data/acme.json
+          httpChallenge: {entryPoint: web}
+    persistence: {enabled: true}          # keeps the certificates over restarts
+    deployment: {replicas: 1}             # ACME in Traefik: one replica
+    updateStrategy: {type: Recreate}      # the volume is ReadWriteOnce
+    nodeSelector: {kubernetes.io/hostname: vps1}   # the edge server (set yours)
+    service:
+      spec: {externalTrafficPolicy: Local}       # client IPs reach Traefik (rate limit per client)
+    ports:
+      web:
+        http:
+          redirections:
+            entryPoint: {to: websecure, scheme: https, permanent: true}

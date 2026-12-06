@@ -57,6 +57,28 @@ spec:
                   - values
                   type: object
                 type: array
+              endpoints:
+                description: 'Public endpoints: each a Service over the ready nodes
+                  of one role, and an HTTPS Ingress.'
+                items:
+                  properties:
+                    host:
+                      description: Public host name, e.g. rpc.testnet.example.org.
+                      type: string
+                    name:
+                      type: string
+                    port:
+                      description: One of the chain's port names.
+                      type: string
+                    role:
+                      type: string
+                  required:
+                  - host
+                  - name
+                  - port
+                  - role
+                  type: object
+                type: array
               files:
                 description: Settings merged into the node's config files before every
                   start.
@@ -129,6 +151,17 @@ spec:
               image:
                 description: Node software image (a Node may override it).
                 type: string
+              ingress:
+                description: 'For the endpoints'' Ingresses: class and annotations
+                  (the TLS certificate resolver, say).'
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  className:
+                    type: string
+                type: object
               init:
                 description: Makes a new home when a Node has no keys Secret, e.g.
                   [nirad, init, "{{.Name}}", --home, "{{.Home}}"].
@@ -330,18 +363,17 @@ spec:
                 items:
                   properties:
                     height:
-                      description: |-
-                        at-height: the switch height. rolling: optional; nodes still on old software when the
-                        chain reaches it alert.
+                      description: 'at-height: the last height the old software makes
+                        (Cosmos x/upgrade: plan height - 1).'
                       format: int64
                       type: integer
                     image:
                       type: string
                     mode:
                       description: |-
-                        rolling: now, one node at a time (non-validators first), each only while every other node
-                        is healthy; for software that knows its fork height itself. at-height: each node when its
-                        progress field reaches height; for software that halts there and needs the new image.
+                        rolling: now, one node at a time (signers last), each only while every other node is
+                        healthy; for changes that keep consensus, or software that knows its fork height itself.
+                        at-height: each node when its progress field reaches height; for software that halts there.
                       enum:
                       - rolling
                       - at-height

@@ -64,6 +64,7 @@ binary). `deploy/operator.yaml` names it twice: the operator's image and `NODE_M
 | `roles` | per role: extra `args`, `files`, `storage`; `onStuck`; `signer: true` for validators |
 | `upgrades` | new node software, see Upgrades |
 | `snapshot` | what a snapshot holds and which roles serve one, see Snapshots |
+| `endpoints`, `ingress` | public HTTPS endpoints, see Public endpoints and HTTPS |
 | `resources`, `storage` | defaults |
 
 Templates are Go `text/template`; they see `.Name .Role .Namespace .Home .Vars`.
@@ -115,18 +116,32 @@ upgrades:
   - {name: v2, image: nirachain/nirad:v2, mode: at-height, height: 99999}
 ```
 
-- `rolling`: now, one node at a time. Non-signers first, then validators, each alone. A node is
-  switched only while every other node (not held) is `Running` and not behind, and at least
-  `stuckAfter` (1 min minimum) after the last switch. For releases that keep consensus, or
-  software that carries its fork height itself.
+- `rolling`: now, through the rollout below. For releases that keep consensus, or software that
+  carries its fork height itself.
 - `at-height`: each node switches when its progress field reaches `height`; for software that
   halts at an upgrade height. Cosmos `x/upgrade` (Nira): a plan at height H halts the old
   software at H, so `height: H-1` (the last block it makes). All nodes switch about together:
   the chain has halted there anyway.
 
 The last entry that applies wins; keep them in release order. A Node's `spec.image` pins that node.
-`kubectl get nodes.node-man.io -o wide` shows each node's image and the upgrade it still waits for;
-each switch is a Kubernetes event (`reason: Upgrade`).
+`kubectl get nodes.node-man.io -o wide` shows each node's image and the upgrade it still waits for.
+
+### Rollout: no downtime
+
+Kubernetes never restarts a node pod by itself (StatefulSets use `OnDelete`). Whenever a pod's
+template changes (a new image, a new node-man release, changed Chain resources or ports), the
+node shows `outdated` and the operator restarts the pods itself, one node of the chain at a time:
+
+- non-signers first (by name), then validators, each alone;
+- only while every other node (not held) is `Running` and not behind;
+- at least `stuckAfter` (1 min minimum) after the previous restart, and not in the first minute
+  after the operator starts (it first reads every node's state).
+
+So at most one validator is ever down for a rollout: the chain keeps making blocks as long as
+the others have more than 2/3 of the voting power (4 equal validators: yes). Held and stopped
+nodes restart at once (they are down anyway); due `at-height` upgrades too. A node that is down
+blocks the rollout, because restarting a validator then could stop the chain: fix it, or hold it
+(`spec.hold`) to let the rollout go on. Each restart is an event (`reason: Rollout`).
 
 ## Snapshots
 
@@ -173,6 +188,52 @@ Logins: `deploy/headlamp/user.yaml` makes a team member's account (edit the name
 chains, nodes, pods, logs and events and may run the node actions, nothing else (no Secrets, no
 shell). `kubectl -n node-man create token <name> --duration=720h` gives the token to paste.
 
+## Public endpoints and HTTPS
+
+```yaml
+ingress:
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+    traefik.ingress.kubernetes.io/router.middlewares: nira-testnet-ratelimit@kubernetescrd
+endpoints:
+  - {name: rpc, host: rpc.testnet.example.org, role: rpc, port: evm}
+  - {name: ws, host: ws.testnet.example.org, role: rpc, port: evm-ws}
+```
+
+Each endpoint becomes Service `<chain>-<name>` over the ready nodes of the role (more RPC nodes:
+more capacity, a node down drops out) and an Ingress for its host, HTTPS only.
+
+1. `deploy/https/traefik.yaml` (set the email and the edge server): k3s's own Traefik runs on
+   the edge server, gets Let's Encrypt certificates and redirects http to https. It keeps the
+   client's IP (`externalTrafficPolicy: Local`), so the rate limit is per client.
+2. DNS: an A record per host to the edge server's public IP (ports 80 and 443 open there).
+   One edge server: if it is down, the public endpoints are (the chain is not).
+3. `deploy/https/ratelimit.yaml` in the chain's namespace: 20 requests/s per client IP, bursts
+   of 50 (too many: 429).
+
+Removing an endpoint from the Chain leaves its Service and Ingress: delete them by hand.
+
+## Monitoring
+
+`deploy/monitoring`: Prometheus and Grafana (kube-prometheus-stack; install steps in
+`values.yaml`), what to scrape (`scrape.yaml`) and the Grafana dashboard **node-man: chain**
+(`dashboard.yaml`):
+
+- any chain, from the operator's `node_man_node_*` metrics: nodes running, alerts, held, waiting
+  for a rollout restart, height per node, blocks behind the highest node, restarts;
+- CometBFT chains, from the nodes' own metrics (port named `metrics`, any metric prefix): block
+  time, transactions per second, missing validators, peers, rounds, voting power.
+
+Grafana has an HTTPS host too (`grafana.example.org` in `values.yaml`). Alerts stay with
+node-man's webhook; Alertmanager is off.
+
+## Explorer
+
+`chains/nira/explorer.yaml`: the Nira explorer (Blockscout fork) with Postgres and the contract
+verifier, reading the archive node, on one host (`/api` and `/socket` to the backend, the rest to
+the frontend). Steps at the top of the file.
+
 ## Health and alerts
 
 Chain fields:
@@ -211,10 +272,10 @@ kubectl -n node-man create secret generic node-man-alerts \
 kubectl -n node-man rollout restart deploy/node-man
 ```
 
-Upgrading node-man: the operator takes a new image at once; node pods keep the supervisor they
-started with until they restart (`kubectl delete pod <node>-0`, one validator at a time). When a
-node-man release changes the pod template (as the token mount did), every node restarts at once
-and the chain pauses for about a minute.
+Upgrading node-man: apply the new `deploy/operator.yaml` (image and `NODE_MAN_IMAGE`). The operator
+restarts at once; the node pods follow through the rollout, one at a time, without stopping the
+chain. Upgrading from a release before the rollout is safe too: the same update that brings the
+new template switches the StatefulSets to `OnDelete`.
 
 ## Test cluster
 
@@ -231,11 +292,14 @@ and a chain stall from holding 2 of 4 validators (one alert, no restarts) all wo
 token and NetworkPolicy checks above; a rolling upgrade (archive0, rpc0, then val0..val3, one a
 minute, blocks all the way); a new full node from rpc0's snapshot (first block 2765, not 1); an
 at-height upgrade (all nodes switched at the height, short pause, chain went on); the dashboard
-with a limited login (lists, node and chain pages, restart, maintenance stop and end).
+with a limited login (lists, node and chain pages, restart, maintenance stop and end). Then: two
+node-man releases rolled out one pod at a time (validators last, at least 3 of 4 validators up,
+blocks all the way); HTTPS endpoints (redirect, EVM, CometBFT and REST RPC, rate limit 429);
+Prometheus and the Grafana dashboard; the explorer indexing the chain behind HTTPS.
 
 ## Next
 
 1. ~~Faults and alerts~~ (done).
 2. ~~Upgrades and snapshots; supervisor port secured~~ (done).
 3. ~~Dashboard plugin (Headlamp) with node actions~~ (done).
-4. Explorer, HTTPS endpoints and monitoring for a chain.
+4. ~~Explorer, HTTPS endpoints and monitoring~~ (done).
