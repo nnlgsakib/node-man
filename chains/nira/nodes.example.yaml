@@ -1,0 +1,21 @@
+# Example Nira testnet nodes. Keys Secrets (home.tgz) only for genesis validators; other nodes
+# make their own home with the chain's init.
+apiVersion: node-man.io/v1alpha1
+kind: Node
+metadata: {name: val0}
+spec: {chain: nira, role: validator, host: vps2, keys: nira-val0, public: [p2p], args: [--p2p.external-address, "203.0.113.2:26656"]}
+---
+apiVersion: node-man.io/v1alpha1
+kind: Node
+metadata: {name: archive0}
+spec: {chain: nira, role: archive, host: vps5, storage: 1500Gi}
+---
+apiVersion: node-man.io/v1alpha1
+kind: Node
+metadata: {name: rpc0}
+spec: {chain: nira, role: rpc, host: vps6, storage: 300Gi, public: [rpc, evm, evm-ws]}
+---
+apiVersion: node-man.io/v1alpha1
+kind: Node
+metadata: {name: seed0}
+spec: {chain: nira, role: seed, host: vps6, public: [p2p], args: [--p2p.external-address, "203.0.113.6:26656"]}

@@ -1,0 +1,126 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: nodes.node-man.io
+spec:
+  group: node-man.io
+  names:
+    kind: Node
+    listKind: NodeList
+    plural: nodes
+    singular: node
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.chain
+      name: Chain
+      type: string
+    - jsonPath: .spec.role
+      name: Role
+      type: string
+    - jsonPath: .spec.host
+      name: Host
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.fields.height
+      name: Height
+      type: string
+    - jsonPath: .status.fields.peers
+      name: Peers
+      type: string
+    - jsonPath: .status.held
+      name: Held
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              args:
+                description: Extra start arguments.
+                items:
+                  type: string
+                type: array
+              chain:
+                type: string
+              hold:
+                description: Keep the node software stopped (maintenance). The pod
+                  stays.
+                type: boolean
+              host:
+                description: Kubernetes node (server) to run on; the data stays there.
+                type: string
+              image:
+                type: string
+              keys:
+                description: 'Secret with home.tgz: a ready home (keys, config) instead
+                  of Chain init.'
+                type: string
+              public:
+                description: Port names opened on the server's own IP.
+                items:
+                  type: string
+                type: array
+              role:
+                type: string
+              storage:
+                type: string
+            required:
+            - chain
+            - role
+            type: object
+          status:
+            properties:
+              fields:
+                additionalProperties:
+                  type: string
+                type: object
+              held:
+                description: Why it is held.
+                type: string
+              lastExit:
+                format: int32
+                type: integer
+              phase:
+                description: Pending, Starting, Running, Held, Down.
+                type: string
+              restarts:
+                format: int32
+                type: integer
+              updated:
+                format: date-time
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

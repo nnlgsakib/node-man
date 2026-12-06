@@ -1,0 +1,405 @@
+// Package operator turns each Node (with its Chain) into a StatefulSet, Service and config, keeps
+// the chain's peer list, carries hold/release/restart to the node's supervisor and fills the
+// Node status from the supervisor and the chain's probes.
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"text/template"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	v1 "github.com/nnlgsakib/node-man/api/v1alpha1"
+	"github.com/nnlgsakib/node-man/internal/supervisor"
+)
+
+const (
+	poll = 15 * time.Second
+	// Node annotations that ask for one action; removed once done.
+	AnnRelease  = "node-man.io/release"
+	AnnRestart  = "node-man.io/restart"
+	maintenance = "maintenance"
+)
+
+type Reconciler struct {
+	client.Client
+	Image string // node-man's own image (installs the supervisor into node pods)
+	HTTP  *http.Client
+}
+
+func (r *Reconciler) Setup(mgr ctrl.Manager) error {
+	return ctrl.NewControllerManagedBy(mgr).For(&v1.Node{}).
+		Owns(&appsv1.StatefulSet{}).Owns(&corev1.Service{}).Owns(&corev1.ConfigMap{}).
+		Watches(&v1.Chain{}, handler.EnqueueRequestsFromMapFunc(r.nodesOf)).
+		Complete(r)
+}
+
+func (r *Reconciler) nodesOf(ctx context.Context, o client.Object) []reconcile.Request {
+	var nodes v1.NodeList
+	if err := r.List(ctx, &nodes, client.InNamespace(o.GetNamespace())); err != nil {
+		return nil
+	}
+	var out []reconcile.Request
+	for _, n := range nodes.Items {
+		if n.Spec.Chain == o.GetName() {
+			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&n)})
+		}
+	}
+	return out
+}
+
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var n v1.Node
+	if err := r.Get(ctx, req.NamespacedName, &n); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	var c v1.Chain
+	if err := r.Get(ctx, client.ObjectKey{Namespace: n.Namespace, Name: n.Spec.Chain}, &c); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		}
+		n.Status.Phase, n.Status.Held = "Pending", ""
+		n.Status.Fields = map[string]string{"error": "chain " + n.Spec.Chain + " not found"}
+		return ctrl.Result{RequeueAfter: poll}, r.Status().Update(ctx, &n)
+	}
+	if err := r.apply(ctx, &n, &c); err != nil {
+		return ctrl.Result{}, err
+	}
+	peers, err := r.peers(ctx, &c)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	r.observe(ctx, &n, &c, peers)
+	n.Status.Updated = metav1.Now()
+	return ctrl.Result{RequeueAfter: poll}, client.IgnoreNotFound(r.Status().Update(ctx, &n))
+}
+
+func home(c *v1.Chain) string {
+	if c.Spec.Home != "" {
+		return c.Spec.Home
+	}
+	return "/data"
+}
+
+func firstOf(s ...string) string {
+	for _, v := range s {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// apply makes the node's ConfigMap, Service and StatefulSet match the Node and its Chain.
+func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
+	role := c.Spec.Roles[n.Spec.Role]
+	cfg := supervisor.Config{Name: n.Name, Role: n.Spec.Role, Namespace: n.Namespace, Home: home(c),
+		Vars: c.Spec.Vars, Init: c.Spec.Init, Identity: c.Spec.Identity, Genesis: c.Spec.Genesis,
+		Start:         slices.Concat(c.Spec.Start, role.Args, n.Spec.Args),
+		Files:         slices.Concat(c.Spec.Files, role.Files),
+		HoldExitCodes: c.Spec.HoldExitCodes, Peers: c.Spec.Peers}
+	bz, err := json.MarshalIndent(cfg, "", " ")
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: n.Name + "-node-man", Namespace: n.Namespace}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+		cm.Data = map[string]string{"config.json": string(bz)}
+		return controllerutil.SetControllerReference(n, cm, r.Scheme())
+	}); err != nil {
+		return err
+	}
+
+	labels := map[string]string{"node-man.io/node": n.Name, "node-man.io/chain": c.Name, "node-man.io/role": n.Spec.Role}
+	ports := append(slices.Clone(c.Spec.Ports), v1.Port{Name: "node-man", Port: supervisor.Port})
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: n.Name, Namespace: n.Namespace}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		svc.Labels = labels
+		svc.Spec.Selector = labels
+		svc.Spec.PublishNotReadyAddresses = true // peers and the operator must reach a node still syncing
+		svc.Spec.Ports = nil
+		for _, p := range ports {
+			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{Name: p.Name, Port: p.Port, TargetPort: intstr.FromInt32(p.Port)})
+		}
+		return controllerutil.SetControllerReference(n, svc, r.Scheme())
+	}); err != nil {
+		return err
+	}
+
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: n.Name, Namespace: n.Namespace}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+		one := int32(1) // never more: two copies of a validator double-sign
+		sts.Labels = labels
+		sts.Spec.Replicas = &one
+		sts.Spec.ServiceName = n.Name
+		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+		if sts.CreationTimestamp.IsZero() { // immutable once made
+			size, err := resource.ParseQuantity(firstOf(n.Spec.Storage, role.Storage, c.Spec.Storage, "10Gi"))
+			if err != nil {
+				return fmt.Errorf("storage: %w", err)
+			}
+			sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{
+				ObjectMeta: metav1.ObjectMeta{Name: "data"},
+				Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: size}}},
+			}}
+		}
+		sts.Spec.Template = r.pod(n, c, labels, ports)
+		return controllerutil.SetControllerReference(n, sts, r.Scheme())
+	})
+	return err
+}
+
+func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, ports []v1.Port) corev1.PodTemplateSpec {
+	grace := int64(60)
+	vols := []corev1.Volume{
+		{Name: "bin", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		{Name: "cfg", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: n.Name + "-node-man"}}}},
+	}
+	mounts := []corev1.VolumeMount{
+		{Name: "data", MountPath: home(c)},
+		{Name: "bin", MountPath: "/node-man/bin"},
+		{Name: "cfg", MountPath: "/node-man/cfg"},
+	}
+	if n.Spec.Keys != "" {
+		vols = append(vols, corev1.Volume{Name: "keys", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: n.Spec.Keys}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: "keys", MountPath: "/node-man/keys", ReadOnly: true})
+	}
+	if g := c.Spec.Genesis; g != nil && g.ConfigMap != "" {
+		vols = append(vols, corev1.Volume{Name: "genesis", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: g.ConfigMap}}}})
+		mounts = append(mounts, corev1.VolumeMount{Name: "genesis", MountPath: "/node-man/genesis", ReadOnly: true})
+	}
+	var cports []corev1.ContainerPort
+	for _, p := range ports {
+		cp := corev1.ContainerPort{Name: p.Name, ContainerPort: p.Port}
+		if slices.Contains(n.Spec.Public, p.Name) {
+			cp.HostPort = p.Port
+		}
+		cports = append(cports, cp)
+	}
+	main := corev1.Container{
+		Name: "node", Image: firstOf(n.Spec.Image, c.Spec.Image),
+		Command: []string{"/node-man/bin/node-man", "supervise"},
+		Ports:   cports, VolumeMounts: mounts, Resources: c.Spec.Resources,
+	}
+	if rd := c.Spec.Readiness; rd != nil { // no liveness probe: restarts are the supervisor's job
+		main.ReadinessProbe = &corev1.Probe{InitialDelaySeconds: 15, PeriodSeconds: 10,
+			ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: rd.Path, Port: intstr.FromInt32(rd.Port)}}}
+	}
+	spec := corev1.PodSpec{
+		TerminationGracePeriodSeconds: &grace,
+		SecurityContext:               &corev1.PodSecurityContext{FSGroup: c.Spec.FSGroup},
+		InitContainers: []corev1.Container{{Name: "node-man", Image: r.Image,
+			Args: []string{"install", "/out/node-man"}, VolumeMounts: []corev1.VolumeMount{{Name: "bin", MountPath: "/out"}}}},
+		Containers: []corev1.Container{main},
+		Volumes:    vols,
+	}
+	if n.Spec.Host != "" {
+		spec.NodeSelector = map[string]string{"kubernetes.io/hostname": n.Spec.Host}
+	}
+	return corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: spec}
+}
+
+// peers rebuilds the chain's peer list (ConfigMap <chain>-peers) from its nodes' identities.
+func (r *Reconciler) peers(ctx context.Context, c *v1.Chain) (string, error) {
+	if c.Spec.Peers == nil {
+		return "", nil
+	}
+	var nodes v1.NodeList
+	if err := r.List(ctx, &nodes, client.InNamespace(c.Namespace)); err != nil {
+		return "", err
+	}
+	t, err := template.New("").Option("missingkey=error").Parse(c.Spec.Peers.Format)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, n := range nodes.Items {
+		if n.Spec.Chain != c.Name || n.Status.Fields["id"] == "" {
+			continue
+		}
+		var b strings.Builder
+		if err := t.Execute(&b, map[string]any{"Name": n.Name, "Host": n.Name, "Fields": n.Status.Fields}); err != nil {
+			return "", err
+		}
+		lines = append(lines, n.Name+"\t"+b.String())
+	}
+	sort.Strings(lines)
+	list := strings.Join(lines, "\n")
+	// for people (dashboard); nodes get the list over HTTP, a mounted ConfigMap updates too slowly
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: c.Name + "-peers", Namespace: c.Namespace}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, cm, func() error {
+		cm.Data = map[string]string{"peers": list}
+		return controllerutil.SetControllerReference(c, cm, r.Scheme())
+	})
+	return list, err
+}
+
+// observe reads the supervisor, carries out hold/release/restart, runs the probes and sets the status.
+func (r *Reconciler) observe(ctx context.Context, n *v1.Node, c *v1.Chain, peers string) {
+	lg := log.FromContext(ctx)
+	base := fmt.Sprintf("http://%s.%s.svc:%d", n.Name, n.Namespace, supervisor.Port)
+	var st supervisor.State
+	if err := r.getJSON(base+"/state", &st); err != nil {
+		n.Status.Phase = "Pending"
+		return
+	}
+	post := func(path string) {
+		var body io.Reader
+		if path == "/peers" {
+			body = strings.NewReader(peers)
+		}
+		if resp, err := r.HTTP.Post(base+path, "text/plain", body); err != nil {
+			lg.Error(err, "supervisor", "path", path)
+		} else {
+			resp.Body.Close()
+		}
+	}
+	if c.Spec.Peers != nil {
+		post("/peers")
+	}
+	switch {
+	case n.Spec.Hold && st.Held == "":
+		post("/hold?reason=" + maintenance)
+		st.Held, st.Running = maintenance, false
+	case !n.Spec.Hold && st.Held == maintenance:
+		post("/release")
+		st.Held = ""
+	}
+	for _, a := range []string{AnnRelease, AnnRestart} {
+		if _, ok := n.Annotations[a]; !ok {
+			continue
+		}
+		if a == AnnRelease {
+			post("/release")
+			st.Held = ""
+		} else {
+			post("/restart")
+		}
+		patch := client.MergeFrom(n.DeepCopy())
+		delete(n.Annotations, a)
+		if err := r.Patch(ctx, n, patch); err != nil {
+			lg.Error(err, "removing annotation", "annotation", a)
+		}
+	}
+	n.Status.Held, n.Status.Restarts, n.Status.LastExit = st.Held, st.Restarts, st.LastExit
+	fields := map[string]string{}
+	if st.Identity != "" {
+		fields["id"] = st.Identity
+	}
+	ok := st.Running
+	if st.Running {
+		host := fmt.Sprintf("%s.%s.svc", n.Name, n.Namespace)
+		for _, p := range c.Spec.Probes {
+			if len(p.Roles) > 0 && !slices.Contains(p.Roles, n.Spec.Role) {
+				continue
+			}
+			if err := r.probe(p, host, fields); err != nil {
+				ok = false
+				lg.V(1).Info("probe", "node", n.Name, "error", err.Error())
+			}
+		}
+	} else if old := n.Status.Fields; old != nil { // keep what the node said last
+		for k, v := range old {
+			if _, set := fields[k]; !set {
+				fields[k] = v
+			}
+		}
+	}
+	n.Status.Fields = fields
+	switch {
+	case st.Held != "":
+		n.Status.Phase = "Held"
+	case !st.Running:
+		n.Status.Phase = "Down"
+	case ok:
+		n.Status.Phase = "Running"
+	default:
+		n.Status.Phase = "Starting"
+	}
+}
+
+func (r *Reconciler) probe(p v1.Probe, host string, fields map[string]string) error {
+	t, err := template.New("").Option("missingkey=error").Parse(p.URL)
+	if err != nil {
+		return err
+	}
+	var url strings.Builder
+	if err := t.Execute(&url, map[string]any{"Host": host, "Fields": fields}); err != nil {
+		return err
+	}
+	var doc any
+	if err := r.getJSON(url.String(), &doc); err != nil {
+		return err
+	}
+	for name, path := range p.Fields {
+		if v, ok := lookup(doc, path); ok {
+			fields[name] = v
+		}
+	}
+	return nil
+}
+
+func (r *Reconciler) getJSON(url string, out any) error {
+	resp, err := r.HTTP.Get(url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return fmt.Errorf("%s: %s", url, resp.Status)
+	}
+	d := json.NewDecoder(resp.Body)
+	d.UseNumber()
+	return d.Decode(out)
+}
+
+// lookup follows a dot path (map keys, array indexes) and formats the value found.
+func lookup(doc any, path string) (string, bool) {
+	for _, k := range strings.Split(path, ".") {
+		switch v := doc.(type) {
+		case map[string]any:
+			doc = v[k]
+		case []any:
+			var i int
+			if _, err := fmt.Sscan(k, &i); err != nil || i < 0 || i >= len(v) {
+				return "", false
+			}
+			doc = v[i]
+		default:
+			return "", false
+		}
+	}
+	switch v := doc.(type) {
+	case nil:
+		return "", false
+	case string:
+		return v, true
+	case map[string]any, []any:
+		bz, _ := json.Marshal(v)
+		return string(bz), true
+	default:
+		return fmt.Sprint(v), true
+	}
+}

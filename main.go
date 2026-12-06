@@ -1,0 +1,98 @@
+// node-man: run blockchain nodes on Kubernetes.
+//
+//	node-man operator        the controller (deploy/operator.yaml)
+//	node-man supervise       a node pod's main process (started by the operator's pods)
+//	node-man install <path>  copy this binary (init container of node pods)
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	v1 "github.com/nnlgsakib/node-man/api/v1alpha1"
+	"github.com/nnlgsakib/node-man/internal/operator"
+	"github.com/nnlgsakib/node-man/internal/supervisor"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: node-man operator|supervise|install <path>")
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "operator":
+		err = runOperator()
+	case "supervise":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		var code int
+		code, err = supervisor.Run(ctx)
+		if err == nil {
+			os.Exit(code)
+		}
+	case "install":
+		err = install(os.Args[2])
+	default:
+		err = fmt.Errorf("unknown command %q", os.Args[1])
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "node-man:", err)
+		os.Exit(1)
+	}
+}
+
+func runOperator() error {
+	ctrl.SetLogger(zap.New())
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return err
+	}
+	if err := v1.AddToScheme(scheme); err != nil {
+		return err
+	}
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	image := os.Getenv("NODE_MAN_IMAGE")
+	if image == "" {
+		return fmt.Errorf("NODE_MAN_IMAGE not set")
+	}
+	r := &operator.Reconciler{Client: mgr.GetClient(), Image: image, HTTP: &http.Client{Timeout: 5 * time.Second}}
+	if err := r.Setup(mgr); err != nil {
+		return err
+	}
+	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+func install(dst string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(self)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, src); err != nil {
+		return err
+	}
+	return out.Close()
+}

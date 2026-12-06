@@ -1,0 +1,38 @@
+# Three-"VPS" k3s cluster in Docker, to rehearse node-man. Fixed IPs and node identities: k3s
+# keeps them across restarts.
+name: nira-k3s
+x-k3s: &k3s
+  image: rancher/k3s:v1.36.7-k3s1
+  privileged: true
+  tmpfs: [/run, /var/run]
+  environment: &env
+    K3S_TOKEN: test-only-token
+services:
+  vps1:
+    <<: *k3s
+    hostname: vps1
+    command: server --tls-san vps1 --flannel-backend=wireguard-native
+    environment:
+      <<: *env
+      K3S_KUBECONFIG_OUTPUT: /out/kubeconfig.yaml
+      K3S_KUBECONFIG_MODE: "644"
+    volumes: ["vps1:/var/lib/rancher/k3s", "kube:/out"]
+    ports: ["30080:30080"]  # dashboard
+    networks: {default: {ipv4_address: 172.29.0.11}}
+  vps2:
+    <<: *k3s
+    hostname: vps2
+    command: agent
+    environment: {<<: *env, K3S_URL: https://vps1:6443}
+    volumes: ["vps2:/var/lib/rancher/k3s", "vps2-id:/etc/rancher/node"]
+    networks: {default: {ipv4_address: 172.29.0.12}}
+  vps3:
+    <<: *k3s
+    hostname: vps3
+    command: agent
+    environment: {<<: *env, K3S_URL: https://vps1:6443}
+    volumes: ["vps3:/var/lib/rancher/k3s", "vps3-id:/etc/rancher/node"]
+    networks: {default: {ipv4_address: 172.29.0.13}}
+networks:
+  default: {ipam: {config: [{subnet: 172.29.0.0/24}]}}
+volumes: {vps1: {}, vps2: {}, vps3: {}, vps2-id: {}, vps3-id: {}, kube: {}}

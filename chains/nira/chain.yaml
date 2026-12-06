@@ -1,0 +1,66 @@
+# Nira Chain. Fill vars, the genesis ConfigMap (nira-genesis, key genesis.json) and the image.
+apiVersion: node-man.io/v1alpha1
+kind: Chain
+metadata: {name: nira}
+spec:
+  image: nirachain/nirad:dev
+  home: /nira/home
+  fsGroup: 10001
+  vars: {chainId: nira_9988991-1, timeoutCommit: 1s}   # mainnet/testnet profile: 2s
+  storage: 50Gi
+  resources: {requests: {cpu: 500m, memory: 1Gi}}
+  init: [nirad, init, "{{.Name}}", --chain-id, "{{.Vars.chainId}}", --home, "{{.Home}}"]
+  genesis: {path: config/genesis.json, configMap: nira-genesis}
+  identity: [nirad, comet, show-node-id, --home, "{{.Home}}"]
+  start: [nirad, start, --home, "{{.Home}}", --log_no_color, "--p2p.persistent_peers={{.Peers}}"]
+  holdExitCodes: [3]   # doppelgänger stop: never restart on its own
+  ports:
+    - {name: p2p, port: 26656}
+    - {name: rpc, port: 26657}
+    - {name: rest, port: 1317}
+    - {name: evm, port: 8545}
+    - {name: evm-ws, port: 8546}
+    - {name: metrics, port: 26660}
+  readiness: {port: 26657, path: /status}
+  peers: {format: "{{.Fields.id}}@{{.Host}}:26656"}
+  files:
+    - path: config/config.toml
+      toml: |
+        [rpc]
+        laddr = "tcp://0.0.0.0:26657"
+        [p2p]
+        addr_book_strict = false
+        allow_duplicate_ip = true
+        [consensus]
+        timeout_commit = "{{.Vars.timeoutCommit}}"
+        [instrumentation]
+        prometheus = true
+    - path: config/app.toml
+      toml: |
+        [api]
+        address = "tcp://0.0.0.0:1317"
+        [json-rpc]
+        address = "0.0.0.0:8545"
+        ws-address = "0.0.0.0:8546"
+  probes:
+    - url: "http://{{.Host}}:26657/status"
+      fields: {height: result.sync_info.latest_block_height, catchingUp: result.sync_info.catching_up, consAddress: result.validator_info.address}
+    - url: "http://{{.Host}}:26657/net_info"
+      fields: {peers: result.n_peers}
+    - url: "http://{{.Host}}:1317/nira/v1/validators/0x{{.Fields.consAddress}}"
+      roles: [validator]
+      fields: {validatorId: id, validatorStatus: status, seated: seated, signedThisEpoch: signed_this_epoch}
+  roles:
+    validator: {}
+    full: {}
+    rpc: {}
+    archive:
+      storage: 500Gi
+      files:
+        - path: config/app.toml
+          toml: |
+            pruning = "nothing"
+            [json-rpc]
+            api = "eth,net,web3,txpool,nira,nirasys,debug,nirasysdebug"
+    seed:
+      args: [--p2p.seed_mode=true]

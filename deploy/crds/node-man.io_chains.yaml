@@ -1,0 +1,276 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: chains.node-man.io
+spec:
+  group: node-man.io
+  names:
+    kind: Chain
+    listKind: ChainList
+    plural: chains
+    singular: chain
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.image
+      name: Image
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'ChainSpec: how to run a node of this chain.'
+            properties:
+              files:
+                description: Settings merged into the node's config files before every
+                  start.
+                items:
+                  properties:
+                    path:
+                      description: Path in the home, e.g. config/app.toml.
+                      type: string
+                    toml:
+                      description: TOML merged into the file (keys set here win).
+                      type: string
+                  required:
+                  - path
+                  - toml
+                  type: object
+                type: array
+              fsGroup:
+                description: Group owning the volume (the image's user group).
+                format: int64
+                type: integer
+              genesis:
+                description: Where the genesis goes, and from where.
+                properties:
+                  configMap:
+                    description: ConfigMap (key genesis.json) holding it, or a URL.
+                    type: string
+                  path:
+                    description: Path in the home, e.g. config/genesis.json.
+                    type: string
+                  url:
+                    type: string
+                required:
+                - path
+                type: object
+              holdExitCodes:
+                description: Exit codes after which the node stays stopped (held)
+                  until released, e.g. a double-sign guard.
+                items:
+                  format: int32
+                  type: integer
+                type: array
+              home:
+                description: Data directory in the container, on the node's volume.
+                  Default /data.
+                type: string
+              identity:
+                description: Prints the node's network identity (used for peering),
+                  e.g. [nirad, comet, show-node-id, --home, "{{.Home}}"].
+                items:
+                  type: string
+                type: array
+              image:
+                description: Node software image (a Node may override it).
+                type: string
+              init:
+                description: Makes a new home when a Node has no keys Secret, e.g.
+                  [nirad, init, "{{.Name}}", --home, "{{.Home}}"].
+                items:
+                  type: string
+                type: array
+              peers:
+                description: How nodes find each other.
+                properties:
+                  format:
+                    description: 'One peer, from its node: data .Name .Host (its Service)
+                      .Fields (its status fields; .Fields.id is the identity).'
+                    type: string
+                  separator:
+                    description: Joins the peers into .Peers. Default ",".
+                    type: string
+                required:
+                - format
+                type: object
+              ports:
+                items:
+                  properties:
+                    name:
+                      type: string
+                    port:
+                      format: int32
+                      type: integer
+                  required:
+                  - name
+                  - port
+                  type: object
+                type: array
+              probes:
+                description: Status read from the running node.
+                items:
+                  description: |-
+                    Probe: GET url (templated with .Host and .Fields, the fields read so far) and keep the
+                    fields at the given dot paths of the JSON answer as status fields.
+                  properties:
+                    fields:
+                      additionalProperties:
+                        type: string
+                      type: object
+                    roles:
+                      description: 'Only for these roles; empty: all.'
+                      items:
+                        type: string
+                      type: array
+                    url:
+                      type: string
+                  required:
+                  - fields
+                  - url
+                  type: object
+                type: array
+              readiness:
+                description: 'Pod readiness: HTTP GET that answers 2xx when the node
+                  serves.'
+                properties:
+                  path:
+                    type: string
+                  port:
+                    format: int32
+                    type: integer
+                required:
+                - path
+                - port
+                type: object
+              resources:
+                description: ResourceRequirements describes the compute resource requirements.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
+              roles:
+                additionalProperties:
+                  properties:
+                    args:
+                      items:
+                        type: string
+                      type: array
+                    files:
+                      items:
+                        properties:
+                          path:
+                            description: Path in the home, e.g. config/app.toml.
+                            type: string
+                          toml:
+                            description: TOML merged into the file (keys set here
+                              win).
+                            type: string
+                        required:
+                        - path
+                        - toml
+                        type: object
+                      type: array
+                    storage:
+                      type: string
+                  type: object
+                description: Per-role additions (validator, full, archive, rpc, seed,
+                  ...).
+                type: object
+              start:
+                description: Runs the node.
+                items:
+                  type: string
+                type: array
+              storage:
+                description: Default volume size, e.g. 100Gi.
+                type: string
+              vars:
+                additionalProperties:
+                  type: string
+                description: Free values for the templates, e.g. chainId.
+                type: object
+            required:
+            - image
+            - start
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

@@ -1,0 +1,178 @@
+// Package v1alpha1: node-man's resources. A Chain says how to run one blockchain's node software
+// (nothing chain-specific lives in node-man's code); a Node is one node of that chain.
+//
+// +kubebuilder:object:generate=true
+// +groupName=node-man.io
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/scheme"
+)
+
+var (
+	GroupVersion  = schema.GroupVersion{Group: "node-man.io", Version: "v1alpha1"}
+	SchemeBuilder = &scheme.Builder{GroupVersion: GroupVersion}
+	AddToScheme   = SchemeBuilder.AddToScheme
+)
+
+func init() { SchemeBuilder.Register(&Chain{}, &ChainList{}, &Node{}, &NodeList{}) }
+
+// Templates ({{...}}, Go text/template) in init, identity, start, genesis.url and files see:
+// .Name .Role .Namespace .Home .Vars (Chain vars) and, in start, .Peers.
+
+// ChainSpec: how to run a node of this chain.
+type ChainSpec struct {
+	// Node software image (a Node may override it).
+	Image string `json:"image"`
+	// Data directory in the container, on the node's volume. Default /data.
+	Home string `json:"home,omitempty"`
+	// Group owning the volume (the image's user group).
+	FSGroup *int64 `json:"fsGroup,omitempty"`
+	// Free values for the templates, e.g. chainId.
+	Vars map[string]string `json:"vars,omitempty"`
+	// Makes a new home when a Node has no keys Secret, e.g. [nirad, init, "{{.Name}}", --home, "{{.Home}}"].
+	Init []string `json:"init,omitempty"`
+	// Where the genesis goes, and from where.
+	Genesis *Genesis `json:"genesis,omitempty"`
+	// Prints the node's network identity (used for peering), e.g. [nirad, comet, show-node-id, --home, "{{.Home}}"].
+	Identity []string `json:"identity,omitempty"`
+	// Runs the node.
+	Start []string `json:"start"`
+	// Settings merged into the node's config files before every start.
+	Files []File `json:"files,omitempty"`
+	Ports []Port `json:"ports,omitempty"`
+	// Pod readiness: HTTP GET that answers 2xx when the node serves.
+	Readiness *HTTPGet `json:"readiness,omitempty"`
+	// How nodes find each other.
+	Peers *Peers `json:"peers,omitempty"`
+	// Status read from the running node.
+	Probes []Probe `json:"probes,omitempty"`
+	// Exit codes after which the node stays stopped (held) until released, e.g. a double-sign guard.
+	HoldExitCodes []int32 `json:"holdExitCodes,omitempty"`
+	// Per-role additions (validator, full, archive, rpc, seed, ...).
+	Roles     map[string]Role             `json:"roles,omitempty"`
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+	// Default volume size, e.g. 100Gi.
+	Storage string `json:"storage,omitempty"`
+}
+
+type Genesis struct {
+	// Path in the home, e.g. config/genesis.json.
+	Path string `json:"path"`
+	// ConfigMap (key genesis.json) holding it, or a URL.
+	ConfigMap string `json:"configMap,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+type File struct {
+	// Path in the home, e.g. config/app.toml.
+	Path string `json:"path"`
+	// TOML merged into the file (keys set here win).
+	TOML string `json:"toml"`
+}
+
+type Port struct {
+	Name string `json:"name"`
+	Port int32  `json:"port"`
+}
+
+type HTTPGet struct {
+	Port int32  `json:"port"`
+	Path string `json:"path"`
+}
+
+type Peers struct {
+	// One peer, from its node: data .Name .Host (its Service) .Fields (its status fields; .Fields.id is the identity).
+	Format string `json:"format"`
+	// Joins the peers into .Peers. Default ",".
+	Separator string `json:"separator,omitempty"`
+}
+
+// Probe: GET url (templated with .Host and .Fields, the fields read so far) and keep the
+// fields at the given dot paths of the JSON answer as status fields.
+type Probe struct {
+	URL    string            `json:"url"`
+	Fields map[string]string `json:"fields"`
+	// Only for these roles; empty: all.
+	Roles []string `json:"roles,omitempty"`
+}
+
+type Role struct {
+	Args    []string `json:"args,omitempty"`
+	Files   []File   `json:"files,omitempty"`
+	Storage string   `json:"storage,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.image`
+
+type Chain struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              ChainSpec `json:"spec"`
+}
+
+// +kubebuilder:object:root=true
+
+type ChainList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Chain `json:"items"`
+}
+
+type NodeSpec struct {
+	Chain string `json:"chain"`
+	Role  string `json:"role"`
+	// Kubernetes node (server) to run on; the data stays there.
+	Host  string `json:"host,omitempty"`
+	Image string `json:"image,omitempty"`
+	// Secret with home.tgz: a ready home (keys, config) instead of Chain init.
+	Keys    string `json:"keys,omitempty"`
+	Storage string `json:"storage,omitempty"`
+	// Port names opened on the server's own IP.
+	Public []string `json:"public,omitempty"`
+	// Extra start arguments.
+	Args []string `json:"args,omitempty"`
+	// Keep the node software stopped (maintenance). The pod stays.
+	Hold bool `json:"hold,omitempty"`
+}
+
+type NodeStatus struct {
+	// Pending, Starting, Running, Held, Down.
+	Phase string `json:"phase,omitempty"`
+	// Why it is held.
+	Held     string            `json:"held,omitempty"`
+	Restarts int32             `json:"restarts,omitempty"`
+	LastExit *int32            `json:"lastExit,omitempty"`
+	Fields   map[string]string `json:"fields,omitempty"`
+	Updated  metav1.Time       `json:"updated,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Chain",type=string,JSONPath=`.spec.chain`
+// +kubebuilder:printcolumn:name="Role",type=string,JSONPath=`.spec.role`
+// +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.spec.host`
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Height",type=string,JSONPath=`.status.fields.height`
+// +kubebuilder:printcolumn:name="Peers",type=string,JSONPath=`.status.fields.peers`
+// +kubebuilder:printcolumn:name="Held",type=string,JSONPath=`.status.held`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+
+type Node struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              NodeSpec   `json:"spec"`
+	Status            NodeStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+
+type NodeList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Node `json:"items"`
+}
