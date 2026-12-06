@@ -154,6 +154,25 @@ node's own signing state: a validator never takes another node's `priv_validator
 Tested: from another namespace 9900 does not answer; from a pod posing as a chain node, no or
 wrong token gives 401; the chain's RPC stays open.
 
+## Dashboard
+
+Headlamp with the node-man plugin (sidebar **node-man**: Nodes, Chains):
+
+```bash
+helm repo add headlamp https://kubernetes-sigs.github.io/headlamp/
+helm upgrade --install headlamp headlamp/headlamp -n kube-system -f deploy/headlamp/values.yaml
+```
+
+- Nodes: phase, height, peers, hold, image, the upgrade it waits for, alerts. A node's page adds
+  its status fields, events and a link to its pod (logs, shell), and the actions: maintenance
+  stop / end maintenance, restart, and release (only for a guard hold, with the double-sign
+  warning). Each asks first.
+- Chains: image, health, snapshots, upgrades, and the chain's nodes.
+
+Logins: `deploy/headlamp/user.yaml` makes a team member's account (edit the name) that sees
+chains, nodes, pods, logs and events and may run the node actions, nothing else (no Secrets, no
+shell). `kubectl -n node-man create token <name> --duration=720h` gives the token to paste.
+
 ## Health and alerts
 
 Chain fields:
@@ -211,11 +230,12 @@ went on, release by annotation), a frozen RPC node (stuck alert, restart, SIGKIL
 and a chain stall from holding 2 of 4 validators (one alert, no restarts) all worked. Then: the
 token and NetworkPolicy checks above; a rolling upgrade (archive0, rpc0, then val0..val3, one a
 minute, blocks all the way); a new full node from rpc0's snapshot (first block 2765, not 1); an
-at-height upgrade (all nodes switched at the height, short pause, chain went on).
+at-height upgrade (all nodes switched at the height, short pause, chain went on); the dashboard
+with a limited login (lists, node and chain pages, restart, maintenance stop and end).
 
 ## Next
 
 1. ~~Faults and alerts~~ (done).
 2. ~~Upgrades and snapshots; supervisor port secured~~ (done).
-3. Dashboard plugin (Headlamp) with node actions.
+3. ~~Dashboard plugin (Headlamp) with node actions~~ (done).
 4. Explorer, HTTPS endpoints and monitoring for a chain.

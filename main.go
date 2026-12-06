@@ -3,6 +3,7 @@
 //	node-man operator        the controller (deploy/operator.yaml)
 //	node-man supervise       a node pod's main process (started by the operator's pods)
 //	node-man install <path>  copy this binary (init container of node pods)
+//	node-man plugin <dir>    copy the Headlamp plugin into <dir> (init container of Headlamp)
 package main
 
 import (
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -44,6 +46,8 @@ func main() {
 		}
 	case "install":
 		err = install(os.Args[2])
+	case "plugin": // the Headlamp plugin, into Headlamp's plugins directory
+		err = os.CopyFS(filepath.Join(os.Args[2], "node-man"), os.DirFS("/headlamp-plugin"))
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}

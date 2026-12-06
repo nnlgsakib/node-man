@@ -1,0 +1,13 @@
+# Headlamp with the node-man plugin:
+#   helm repo add headlamp https://kubernetes-sigs.github.io/headlamp/
+#   helm upgrade --install headlamp headlamp/headlamp -n kube-system -f deploy/headlamp/values.yaml
+# The plugin comes from the node-man image (same tag as the operator).
+config:
+  pluginsDir: /headlamp/plugins
+initContainers:
+  - name: node-man-plugin
+    image: ghcr.io/nnlgsakib/node-man:latest
+    args: [plugin, /headlamp/plugins]
+    volumeMounts: [{name: plugins, mountPath: /headlamp/plugins}]
+volumes: [{name: plugins, emptyDir: {}}]
+volumeMounts: [{name: plugins, mountPath: /headlamp/plugins}]
