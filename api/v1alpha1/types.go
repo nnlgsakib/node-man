@@ -61,6 +61,39 @@ type ChainSpec struct {
 	Health *Health `json:"health,omitempty"`
 	// Status fields whose values raise an alert.
 	Alerts []AlertRule `json:"alerts,omitempty"`
+	// New node software, in release order; the last one that applies wins.
+	Upgrades []Upgrade `json:"upgrades,omitempty"`
+	// What a node's snapshot holds, for new nodes to start from (Node bootstrap).
+	Snapshot *Snapshot `json:"snapshot,omitempty"`
+}
+
+type Upgrade struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
+	// rolling: now, one node at a time (signers last), each only while every other node is
+	// healthy; for changes that keep consensus, or software that knows its fork height itself.
+	// at-height: each node when its progress field reaches height; for software that halts there.
+	// +kubebuilder:validation:Enum=rolling;at-height
+	Mode string `json:"mode"`
+	// at-height: the last height the old software makes (Cosmos x/upgrade: plan height - 1).
+	Height int64 `json:"height,omitempty"`
+}
+
+type Snapshot struct {
+	// Paths in the home it copies. Default [data].
+	Paths []string `json:"paths,omitempty"`
+	// Paths in the home it leaves out (a node's own signing state, say).
+	Exclude []string `json:"exclude,omitempty"`
+	// Roles whose nodes serve snapshots (briefly stopping for it). Validators never do.
+	Roles []string `json:"roles"`
+}
+
+// Bootstrap: where a new node's data comes from, instead of syncing from the start.
+type Bootstrap struct {
+	// A node of the same chain serving snapshots.
+	From string `json:"from,omitempty"`
+	// Or a .tar.gz of the snapshot paths.
+	URL string `json:"url,omitempty"`
 }
 
 type Health struct {
@@ -124,6 +157,8 @@ type Role struct {
 	Storage string   `json:"storage,omitempty"`
 	// restart: the operator restarts a stuck node (once per stuckAfter); empty: alert only.
 	OnStuck string `json:"onStuck,omitempty"`
+	// Signs blocks (a validator): upgraded last and alone, never serves snapshots.
+	Signer bool `json:"signer,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -158,6 +193,8 @@ type NodeSpec struct {
 	Args []string `json:"args,omitempty"`
 	// Keep the node software stopped (maintenance). The pod stays.
 	Hold bool `json:"hold,omitempty"`
+	// Data for a new node (used once, when its home is made).
+	Bootstrap *Bootstrap `json:"bootstrap,omitempty"`
 }
 
 type NodeStatus struct {
@@ -179,6 +216,9 @@ type NodeStatus struct {
 	StuckRestartAt *metav1.Time `json:"stuckRestartAt,omitempty"`
 	// Alerts firing now.
 	Alerts []string `json:"alerts,omitempty"`
+	// Image the node runs, and the chain upgrade it still waits for.
+	Image          string `json:"image,omitempty"`
+	PendingUpgrade string `json:"pendingUpgrade,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -190,6 +230,8 @@ type NodeStatus struct {
 // +kubebuilder:printcolumn:name="Height",type=string,JSONPath=`.status.fields.height`
 // +kubebuilder:printcolumn:name="Peers",type=string,JSONPath=`.status.fields.peers`
 // +kubebuilder:printcolumn:name="Held",type=string,JSONPath=`.status.held`
+// +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.status.image`,priority=1
+// +kubebuilder:printcolumn:name="Upgrade",type=string,JSONPath=`.status.pendingUpgrade`,priority=1
 // +kubebuilder:printcolumn:name="Alerts",type=string,JSONPath=`.status.alerts`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 

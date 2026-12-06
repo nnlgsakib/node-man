@@ -9,6 +9,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,9 +36,14 @@ const (
 	ConfigFile  = "/node-man/cfg/config.json"
 	KeysFile    = "/node-man/keys/home.tgz"
 	GenesisFile = "/node-man/genesis/genesis.json"
-	holdName    = ".node-man-hold"
-	initName    = ".node-man-init"
-	peersName   = ".node-man-peers" // lines "name<TAB>peer", sent by the operator
+	// Tokens (operator-made Secret <node>-node-man-auth): this node's control token, and the
+	// chain's snapshot token (pulls between nodes of one chain).
+	ControlTokenFile  = "/node-man/auth/control"
+	SnapshotTokenFile = "/node-man/auth/snapshot"
+	holdName          = ".node-man-hold"
+	homeName          = ".node-man-home"
+	initName          = ".node-man-init"
+	peersName         = ".node-man-peers" // lines "name<TAB>peer", sent by the operator
 )
 
 // Config is what the operator gives one node (ConfigMap <node>-node-man).
@@ -54,6 +60,11 @@ type Config struct {
 	Files         []v1.File         `json:"files,omitempty"`
 	HoldExitCodes []int32           `json:"holdExitCodes,omitempty"`
 	Peers         *v1.Peers         `json:"peers,omitempty"`
+	// Set when this node serves snapshots.
+	Snapshot *v1.Snapshot `json:"snapshot,omitempty"`
+	// URL of the snapshot a new home starts from; BootstrapAuth: send the snapshot token.
+	Bootstrap     string `json:"bootstrap,omitempty"`
+	BootstrapAuth bool   `json:"bootstrapAuth,omitempty"`
 }
 
 // State is the supervisor's answer to GET /state.
@@ -75,18 +86,16 @@ type supervisor struct {
 	lastExit *int32
 	identity string
 	started  string // peers the running node got at its start
+	snapMu   sync.Mutex
 }
 
 // Run supervises until ctx ends (SIGTERM), then stops the node and returns its exit code.
 func Run(ctx context.Context) (int, error) {
-	bz, err := os.ReadFile(ConfigFile)
+	cfg, err := readConfig()
 	if err != nil {
 		return 1, err
 	}
-	s := &supervisor{}
-	if err := json.Unmarshal(bz, &s.cfg); err != nil {
-		return 1, fmt.Errorf("%s: %w", ConfigFile, err)
-	}
+	s := &supervisor{cfg: cfg}
 	if err := s.prepare(); err != nil {
 		return 1, fmt.Errorf("preparing the home: %w", err)
 	}
@@ -99,7 +108,12 @@ func Run(ctx context.Context) (int, error) {
 		}
 		s.identity = strings.TrimSpace(string(out))
 	}
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", Port), Handler: s.api()}
+	control, err := readToken(ControlTokenFile)
+	if err != nil {
+		return 1, err
+	}
+	snapshot, _ := readToken(SnapshotTokenFile)
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", Port), Handler: s.api(control, snapshot)}
 	go func() { log.Println(srv.ListenAndServe()) }()
 	defer srv.Close()
 	return s.loop(ctx), nil
@@ -119,6 +133,14 @@ func (s *supervisor) loop(ctx context.Context) int {
 			s.waitPeers(ctx)
 		}
 		first = false
+		// the Chain may have changed (the mounted ConfigMap follows within a minute or so)
+		if cfg, err := readConfig(); err != nil {
+			log.Printf("node-man: keeping the config read before: %v", err)
+		} else {
+			s.mu.Lock()
+			s.cfg = cfg
+			s.mu.Unlock()
+		}
 		if err := s.applyFiles(); err != nil {
 			log.Printf("node-man: config files: %v", err)
 			if sleep(ctx, 10*time.Second) {
@@ -208,14 +230,39 @@ func (s *supervisor) command(args []string, peers string) *exec.Cmd {
 	return cmd
 }
 
-// prepare makes the home once: from the keys Secret, else with the chain's init; then the genesis.
+// prepare makes the home once: from the keys Secret, else with the chain's init; then the genesis;
+// then the bootstrap snapshot, if any. Each step is marked done, so a failed bootstrap (retried
+// on the next start) does not run init again.
 func (s *supervisor) prepare() error {
 	home := s.cfg.Home
-	if _, err := os.Stat(filepath.Join(home, initName)); err == nil {
+	if exists(filepath.Join(home, initName)) {
 		return nil
 	}
-	if _, err := os.Stat(KeysFile); err == nil {
-		if err := untgz(KeysFile, home); err != nil {
+	if !exists(filepath.Join(home, homeName)) {
+		if err := s.makeHome(); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(home, homeName), nil, 0o644); err != nil {
+			return err
+		}
+	}
+	if s.cfg.Bootstrap != "" {
+		if err := s.bootstrap(); err != nil {
+			return fmt.Errorf("bootstrap from %s: %w", s.cfg.Bootstrap, err)
+		}
+	}
+	return os.WriteFile(filepath.Join(home, initName), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+}
+
+func (s *supervisor) makeHome() error {
+	home := s.cfg.Home
+	if exists(KeysFile) {
+		f, err := os.Open(KeysFile)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if err := untgz(f, home); err != nil {
 			return err
 		}
 	} else if len(s.cfg.Init) > 0 {
@@ -238,18 +285,43 @@ func (s *supervisor) prepare() error {
 			return err
 		}
 	}
-	return os.WriteFile(filepath.Join(home, initName), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+	return nil
+}
+
+// bootstrap downloads a snapshot (.tar.gz of the snapshot paths) into the home. From another
+// node of the chain it sends the chain's snapshot token.
+func (s *supervisor) bootstrap() error {
+	log.Printf("node-man: bootstrap: downloading %s", s.cfg.Bootstrap)
+	req, err := http.NewRequest(http.MethodGet, s.cfg.Bootstrap, nil)
+	if err != nil {
+		return err
+	}
+	if s.cfg.BootstrapAuth {
+		tok, err := readToken(SnapshotTokenFile)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s", resp.Status)
+	}
+	if err := untgz(resp.Body, s.cfg.Home); err != nil {
+		return err
+	}
+	log.Printf("node-man: bootstrap: done")
+	return nil
 }
 
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-func untgz(src, dst string) error {
-	f, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
+func untgz(r io.Reader, dst string) error {
+	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return err
 	}
@@ -264,7 +336,7 @@ func untgz(src, dst string) error {
 		}
 		p := filepath.Join(dst, h.Name)
 		if !strings.HasPrefix(p, filepath.Clean(dst)+string(os.PathSeparator)) {
-			return fmt.Errorf("keys: bad path %q", h.Name)
+			return fmt.Errorf("bad path in archive: %q", h.Name)
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
@@ -358,10 +430,25 @@ func merge(dst, src map[string]any) {
 
 // peers: the other nodes' peer strings (file lines "name<TAB>peer", made by the operator).
 func (s *supervisor) peers() string {
-	if s.cfg.Peers == nil {
+	s.mu.Lock()
+	p := s.cfg.Peers
+	s.mu.Unlock()
+	if p == nil {
 		return ""
 	}
-	return peersFrom(filepath.Join(s.cfg.Home, peersName), s.cfg.Name, firstNonEmpty(s.cfg.Peers.Separator, ","))
+	return peersFrom(filepath.Join(s.cfg.Home, peersName), s.cfg.Name, firstNonEmpty(p.Separator, ","))
+}
+
+func readConfig() (Config, error) {
+	var c Config
+	bz, err := os.ReadFile(ConfigFile)
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(bz, &c); err != nil {
+		return c, fmt.Errorf("%s: %w", ConfigFile, err)
+	}
+	return c, nil
 }
 
 func peersFrom(file, self, sep string) string {
@@ -443,31 +530,43 @@ func diskUsed(dir string) int {
 	return int(100 - st.Bavail*100/st.Blocks)
 }
 
-func (s *supervisor) api() http.Handler {
+// api: the operator's control endpoints, each needing this node's control token, and GET
+// /snapshot for new nodes of the chain, needing the chain's snapshot token.
+func (s *supervisor) api(control, snapshot string) http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /state", func(w http.ResponseWriter, _ *http.Request) {
+	auth := func(tok string, h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if tok == "" || !ok || subtle.ConstantTimeCompare([]byte(got), []byte(tok)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			h(w, r)
+		}
+	}
+	m.HandleFunc("GET /state", auth(control, func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
 		st := State{Running: s.child != nil, Held: s.held(), Restarts: s.restarts, LastExit: s.lastExit, Identity: s.identity, DiskUsedPercent: diskUsed(s.cfg.Home)}
 		s.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(st)
-	})
-	m.HandleFunc("POST /hold", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	m.HandleFunc("POST /hold", auth(control, func(w http.ResponseWriter, r *http.Request) {
 		reason := r.URL.Query().Get("reason")
 		if reason == "" {
 			reason = "held"
 		}
 		s.hold(reason)
 		s.signal()
-	})
-	m.HandleFunc("POST /release", func(w http.ResponseWriter, _ *http.Request) {
+	}))
+	m.HandleFunc("POST /release", auth(control, func(w http.ResponseWriter, _ *http.Request) {
 		if err := os.Remove(filepath.Join(s.cfg.Home, holdName)); err != nil && !os.IsNotExist(err) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		log.Printf("node-man: released")
-	})
+	}))
 	// the peer list; a node that started with none restarts once to get it
-	m.HandleFunc("POST /peers", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("POST /peers", auth(control, func(w http.ResponseWriter, r *http.Request) {
 		bz, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {
 			return
@@ -487,7 +586,119 @@ func (s *supervisor) api() http.Handler {
 			log.Printf("node-man: peers known now; restarting the node to use them")
 			s.signal()
 		}
-	})
-	m.HandleFunc("POST /restart", func(http.ResponseWriter, *http.Request) { s.signal() })
+	}))
+	m.HandleFunc("POST /restart", auth(control, func(http.ResponseWriter, *http.Request) { s.signal() }))
+	m.HandleFunc("GET /snapshot", auth(snapshot, s.serveSnapshot))
 	return m
+}
+
+func readToken(path string) (string, error) {
+	bz, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("token: %w", err)
+	}
+	return strings.TrimSpace(string(bz)), nil
+}
+
+const snapshotHold = "snapshot"
+
+// serveSnapshot stops the node (held, so it stays down), streams the snapshot paths as .tar.gz,
+// then starts it again. One at a time.
+func (s *supervisor) serveSnapshot(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	sn := s.cfg.Snapshot
+	s.mu.Unlock()
+	if sn == nil {
+		http.Error(w, "this node does not serve snapshots", http.StatusNotFound)
+		return
+	}
+	if !s.snapMu.TryLock() {
+		http.Error(w, "a snapshot is being made", http.StatusConflict)
+		return
+	}
+	defer s.snapMu.Unlock()
+	if s.held() != "" {
+		http.Error(w, "node held", http.StatusConflict)
+		return
+	}
+	s.hold(snapshotHold)
+	defer func() {
+		if s.held() == snapshotHold {
+			_ = os.Remove(filepath.Join(s.cfg.Home, holdName))
+		}
+	}()
+	s.signal()
+	for i := 0; ; i++ { // the node must be stopped: its databases are copied
+		s.mu.Lock()
+		down := s.child == nil
+		s.mu.Unlock()
+		if down {
+			break
+		}
+		if i == 600 {
+			http.Error(w, "node did not stop", http.StatusInternalServerError)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	log.Printf("node-man: snapshot: sending to %s", r.RemoteAddr)
+	w.Header().Set("Content-Type", "application/gzip")
+	paths := sn.Paths
+	if len(paths) == 0 {
+		paths = []string{"data"}
+	}
+	if err := tgz(w, s.cfg.Home, paths, sn.Exclude); err != nil {
+		log.Printf("node-man: snapshot: %v", err) // headers are out: the client sees a broken stream
+		return
+	}
+	log.Printf("node-man: snapshot: sent")
+}
+
+// tgz writes the paths (relative to home) as .tar.gz, leaving out exclude and node-man's files.
+func tgz(w io.Writer, home string, paths, exclude []string) error {
+	gz, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	tw := tar.NewWriter(gz)
+	for _, p := range paths {
+		err := filepath.Walk(filepath.Join(home, p), func(path string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(home, path)
+			rel = filepath.ToSlash(rel)
+			if slices.Contains(exclude, rel) || strings.HasPrefix(filepath.Base(rel), ".node-man-") {
+				if fi.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !fi.IsDir() && !fi.Mode().IsRegular() {
+				return nil
+			}
+			h, err := tar.FileInfoHeader(fi, "")
+			if err != nil {
+				return err
+			}
+			h.Name = rel
+			if err := tw.WriteHeader(h); err != nil {
+				return err
+			}
+			if fi.IsDir() {
+				return nil
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = io.Copy(tw, f)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
 }

@@ -36,6 +36,14 @@ spec:
     - jsonPath: .status.held
       name: Held
       type: string
+    - jsonPath: .status.image
+      name: Image
+      priority: 1
+      type: string
+    - jsonPath: .status.pendingUpgrade
+      name: Upgrade
+      priority: 1
+      type: string
     - jsonPath: .status.alerts
       name: Alerts
       type: string
@@ -70,6 +78,16 @@ spec:
                 items:
                   type: string
                 type: array
+              bootstrap:
+                description: Data for a new node (used once, when its home is made).
+                properties:
+                  from:
+                    description: A node of the same chain serving snapshots.
+                    type: string
+                  url:
+                    description: Or a .tar.gz of the snapshot paths.
+                    type: string
+                type: object
               chain:
                 type: string
               hold:
@@ -116,9 +134,15 @@ spec:
               held:
                 description: Why it is held.
                 type: string
+              image:
+                description: Image the node runs, and the chain upgrade it still waits
+                  for.
+                type: string
               lastExit:
                 format: int32
                 type: integer
+              pendingUpgrade:
+                type: string
               phase:
                 description: Pending, Starting, Running, Held, Down.
                 type: string

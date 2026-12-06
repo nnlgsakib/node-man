@@ -17,6 +17,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -47,15 +48,19 @@ type Reconciler struct {
 	HTTP    *http.Client
 	Alerter *Alerter             // nil: alerts only as Kubernetes events
 	Events  record.EventRecorder // nil in tests
+	// Key makes the supervisors' tokens (LoadKey); Namespace is the operator's own.
+	Key       []byte
+	Namespace string
 
 	mu        sync.Mutex
 	sent      map[string][]string  // alerts sent per node (namespace/name)
 	restarted map[string]time.Time // last stuck restart per node
+	switched  map[string]time.Time // last image switch per chain (rolling upgrades)
 }
 
 func (r *Reconciler) Setup(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).For(&v1.Node{}).
-		Owns(&appsv1.StatefulSet{}).Owns(&corev1.Service{}).Owns(&corev1.ConfigMap{}).
+		Owns(&appsv1.StatefulSet{}).Owns(&corev1.Service{}).Owns(&corev1.ConfigMap{}).Owns(&networkingv1.NetworkPolicy{}).
 		Watches(&v1.Chain{}, handler.EnqueueRequestsFromMapFunc(r.nodesOf)).
 		Complete(r)
 }
@@ -88,11 +93,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		n.Status.Fields = map[string]string{"error": "chain " + n.Spec.Chain + " not found"}
 		return ctrl.Result{RequeueAfter: poll}, r.Status().Update(ctx, &n)
 	}
-	if err := r.apply(ctx, &n, &c); err != nil {
-		return ctrl.Result{}, err
-	}
 	var nodes v1.NodeList
 	if err := r.List(ctx, &nodes, client.InNamespace(c.Namespace)); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.apply(ctx, &n, &c, nodes.Items); err != nil {
 		return ctrl.Result{}, err
 	}
 	peers, err := r.peers(ctx, &c, nodes.Items)
@@ -123,13 +128,26 @@ func firstOf(s ...string) string {
 }
 
 // apply makes the node's ConfigMap, Service and StatefulSet match the Node and its Chain.
-func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
+func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain, nodes []v1.Node) error {
 	role := c.Spec.Roles[n.Spec.Role]
 	cfg := supervisor.Config{Name: n.Name, Role: n.Spec.Role, Namespace: n.Namespace, Home: home(c),
 		Vars: c.Spec.Vars, Init: c.Spec.Init, Identity: c.Spec.Identity, Genesis: c.Spec.Genesis,
 		Start:         slices.Concat(c.Spec.Start, role.Args, n.Spec.Args),
 		Files:         slices.Concat(c.Spec.Files, role.Files),
 		HoldExitCodes: c.Spec.HoldExitCodes, Peers: c.Spec.Peers}
+	if sn := c.Spec.Snapshot; sn != nil && slices.Contains(sn.Roles, n.Spec.Role) && !role.Signer {
+		cfg.Snapshot = sn
+	}
+	if b := n.Spec.Bootstrap; b != nil {
+		if b.From != "" {
+			cfg.Bootstrap, cfg.BootstrapAuth = fmt.Sprintf("http://%s.%s.svc:%d/snapshot", b.From, n.Namespace, supervisor.Port), true
+		} else {
+			cfg.Bootstrap = b.URL
+		}
+	}
+	if err := r.applyAuth(ctx, n); err != nil {
+		return fmt.Errorf("auth secret: %w", err)
+	}
 	bz, err := json.MarshalIndent(cfg, "", " ")
 	if err != nil {
 		return err
@@ -176,23 +194,49 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: size}}},
 			}}
 		}
-		sts.Spec.Template = r.pod(n, c, labels, ports)
+		cur := ""
+		if cs := sts.Spec.Template.Spec.Containers; !sts.CreationTimestamp.IsZero() && len(cs) > 0 {
+			cur = cs[0].Image
+		}
+		_, settle, _ := healthOf(c)
+		key := c.Namespace + "/" + c.Name
+		r.mu.Lock()
+		img := image(c, n, nodes, cur, time.Since(r.switched[key]) >= max(settle, time.Minute))
+		if cur != "" && img != cur {
+			if r.switched == nil {
+				r.switched = map[string]time.Time{}
+			}
+			r.switched[key] = time.Now()
+			r.event(n, "Normal", "Upgrade", "image "+cur+" -> "+img)
+		}
+		r.mu.Unlock()
+		want, up := target(c, n)
+		n.Status.Image, n.Status.PendingUpgrade = img, ""
+		if img != want && up != nil {
+			n.Status.PendingUpgrade = up.Name
+		}
+		sts.Spec.Template = r.pod(n, c, labels, ports, img)
 		return controllerutil.SetControllerReference(n, sts, r.Scheme())
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return r.applyPolicy(ctx, n, c, labels)
 }
 
-func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, ports []v1.Port) corev1.PodTemplateSpec {
+func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, ports []v1.Port, img string) corev1.PodTemplateSpec {
 	grace := int64(60)
 	vols := []corev1.Volume{
 		{Name: "bin", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		{Name: "cfg", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: n.Name + "-node-man"}}}},
+		{Name: "auth", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: authSecret(n)}}},
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: "data", MountPath: home(c)},
 		{Name: "bin", MountPath: "/node-man/bin"},
 		{Name: "cfg", MountPath: "/node-man/cfg"},
+		{Name: "auth", MountPath: "/node-man/auth", ReadOnly: true},
 	}
 	if n.Spec.Keys != "" {
 		vols = append(vols, corev1.Volume{Name: "keys", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: n.Spec.Keys}}})
@@ -212,7 +256,7 @@ func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, port
 		cports = append(cports, cp)
 	}
 	main := corev1.Container{
-		Name: "node", Image: firstOf(n.Spec.Image, c.Spec.Image),
+		Name: "node", Image: img,
 		Command: []string{"/node-man/bin/node-man", "supervise"},
 		Ports:   cports, VolumeMounts: mounts, Resources: c.Spec.Resources,
 	}
@@ -268,9 +312,8 @@ func (r *Reconciler) peers(ctx context.Context, c *v1.Chain, nodes []v1.Node) (s
 // observe reads the supervisor, carries out hold/release/restart, runs the probes and sets the status.
 func (r *Reconciler) observe(ctx context.Context, n *v1.Node, c *v1.Chain, peers string) {
 	lg := log.FromContext(ctx)
-	base := supervisorURL(n)
 	var st supervisor.State
-	if err := r.getJSON(base+"/state", &st); err != nil {
+	if err := r.state(n, &st); err != nil {
 		n.Status.Phase = "Pending"
 		return
 	}
@@ -409,10 +452,27 @@ func supervisorURL(n *v1.Node) string {
 
 // post sends one request to the node's supervisor; failures are logged (the next poll retries).
 func (r *Reconciler) post(ctx context.Context, n *v1.Node, path, body string) {
-	resp, err := r.HTTP.Post(supervisorURL(n)+path, "text/plain", strings.NewReader(body))
+	resp, err := r.supervisorDo(n, http.MethodPost, path, body)
+	if err == nil && resp.StatusCode/100 != 2 {
+		err = fmt.Errorf("%s", resp.Status)
+	}
 	if err != nil {
 		log.FromContext(ctx).Error(err, "supervisor", "node", n.Name, "path", path)
 		return
 	}
 	resp.Body.Close()
 }
+
+func (r *Reconciler) state(n *v1.Node, st *supervisor.State) error {
+	resp, err := r.supervisorDo(n, http.MethodGet, "/state", "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("state: %s", resp.Status)
+	}
+	return json.NewDecoder(resp.Body).Decode(st)
+}
+
+func stringsReader(s string) *strings.Reader { return strings.NewReader(s) }

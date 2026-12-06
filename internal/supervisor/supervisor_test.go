@@ -1,6 +1,8 @@
 package supervisor
 
 import (
+	"bytes"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,5 +36,56 @@ func TestFilesAndPeers(t *testing.T) {
 	os.WriteFile(pf, []byte("n0\ta@n0:1\nn1\tb@n1:1\nn2\tc@n2:1"), 0o644)
 	if got := peersFrom(pf, "n1", ","); got != "a@n0:1,c@n2:1" {
 		t.Fatalf("peers %q", got)
+	}
+}
+
+// Control endpoints need the control token, snapshots the snapshot token; a snapshot round-trips
+// through tgz/untgz without the excluded file and node-man's own files.
+func TestAuthAndSnapshot(t *testing.T) {
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, "data", "db"), 0o755)
+	os.WriteFile(filepath.Join(home, "data", "db", "1.log"), []byte("blocks"), 0o644)
+	os.WriteFile(filepath.Join(home, "data", "priv_validator_state.json"), []byte("{}"), 0o644)
+	os.WriteFile(filepath.Join(home, holdName), nil, 0o644)
+	s := &supervisor{cfg: Config{Home: home}}
+	h := s.api("ctl", "snap")
+	do := func(method, path, tok string) int {
+		req := httptest.NewRequest(method, path, nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w.Code
+	}
+	for _, c := range []struct {
+		method, path, tok string
+		want              int
+	}{
+		{"POST", "/release", "", 401}, {"POST", "/release", "snap", 401}, {"GET", "/state", "x", 401},
+		{"GET", "/snapshot", "ctl", 401}, {"GET", "/snapshot", "snap", 404}, // this node serves none
+		{"POST", "/release", "ctl", 200},
+	} {
+		if got := do(c.method, c.path, c.tok); got != c.want {
+			t.Errorf("%s %s with %q: %d, want %d", c.method, c.path, c.tok, got, c.want)
+		}
+	}
+	if exists(filepath.Join(home, holdName)) {
+		t.Fatal("release with the token did not release")
+	}
+
+	var b bytes.Buffer
+	if err := tgz(&b, home, []string{"data"}, []string{"data/priv_validator_state.json"}); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if err := untgz(&b, dst); err != nil {
+		t.Fatal(err)
+	}
+	if bz, _ := os.ReadFile(filepath.Join(dst, "data", "db", "1.log")); string(bz) != "blocks" {
+		t.Fatal("data not copied")
+	}
+	if exists(filepath.Join(dst, "data", "priv_validator_state.json")) {
+		t.Fatal("excluded file copied")
 	}
 }

@@ -282,11 +282,39 @@ spec:
                       description: 'restart: the operator restarts a stuck node (once
                         per stuckAfter); empty: alert only.'
                       type: string
+                    signer:
+                      description: 'Signs blocks (a validator): upgraded last and
+                        alone, never serves snapshots.'
+                      type: boolean
                     storage:
                       type: string
                   type: object
                 description: Per-role additions (validator, full, archive, rpc, seed,
                   ...).
+                type: object
+              snapshot:
+                description: What a node's snapshot holds, for new nodes to start
+                  from (Node bootstrap).
+                properties:
+                  exclude:
+                    description: Paths in the home it leaves out (a node's own signing
+                      state, say).
+                    items:
+                      type: string
+                    type: array
+                  paths:
+                    description: Paths in the home it copies. Default [data].
+                    items:
+                      type: string
+                    type: array
+                  roles:
+                    description: Roles whose nodes serve snapshots (briefly stopping
+                      for it). Validators never do.
+                    items:
+                      type: string
+                    type: array
+                required:
+                - roles
                 type: object
               start:
                 description: Runs the node.
@@ -296,6 +324,36 @@ spec:
               storage:
                 description: Default volume size, e.g. 100Gi.
                 type: string
+              upgrades:
+                description: New node software, in release order; the last one that
+                  applies wins.
+                items:
+                  properties:
+                    height:
+                      description: |-
+                        at-height: the switch height. rolling: optional; nodes still on old software when the
+                        chain reaches it alert.
+                      format: int64
+                      type: integer
+                    image:
+                      type: string
+                    mode:
+                      description: |-
+                        rolling: now, one node at a time (non-validators first), each only while every other node
+                        is healthy; for software that knows its fork height itself. at-height: each node when its
+                        progress field reaches height; for software that halts there and needs the new image.
+                      enum:
+                      - rolling
+                      - at-height
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - image
+                  - mode
+                  - name
+                  type: object
+                type: array
               vars:
                 additionalProperties:
                   type: string

@@ -26,11 +26,30 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch]
+  # write-only: each node's token Secret (server-side apply). No get/list: keys Secrets stay unread.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata: {name: node-man}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: node-man}
+subjects: [{kind: ServiceAccount, name: node-man, namespace: node-man}]
+---
+# the operator reads only its own key Secret (made on first start)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: node-man-key, namespace: node-man}
+rules: [{apiGroups: [""], resources: [secrets], resourceNames: [node-man-key], verbs: [get]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: node-man-key, namespace: node-man}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: node-man-key}
 subjects: [{kind: ServiceAccount, name: node-man, namespace: node-man}]
 ---
 apiVersion: apps/v1
@@ -47,7 +66,9 @@ spec:
         - name: operator
           image: ghcr.io/nnlgsakib/node-man:latest   # the same image goes into node pods
           args: [operator]
-          env: [{name: NODE_MAN_IMAGE, value: ghcr.io/nnlgsakib/node-man:latest}]
+          env:
+            - {name: NODE_MAN_IMAGE, value: ghcr.io/nnlgsakib/node-man:latest}
+            - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
           # alerts (optional): Secret node-man-alerts with NODE_MAN_ALERT_URL and NODE_MAN_ALERT_BODY
           envFrom: [{secretRef: {name: node-man-alerts, optional: true}}]
           resources: {requests: {cpu: 50m, memory: 64Mi}}

@@ -54,8 +54,15 @@ spec:
     - url: "http://{{.Host}}:1317/nira/v1/validators/0x{{.Fields.consAddress}}"
       roles: [validator]
       fields: {validatorId: id, validatorStatus: status, seated: seated, signedThisEpoch: signed_this_epoch}
+  # New nodes start from a running node's data (Node spec.bootstrap.from). The signing state stays.
+  snapshot: {paths: [data], exclude: [data/priv_validator_state.json], roles: [full, rpc, archive]}
+  # Upgrades (x/upgrade): a governance plan at height H halts the old software at H. Then
+  #   - {name: v2, image: nirachain/nirad:v2, mode: at-height, height: <H-1>}
+  # (switch when the node reaches H-1, the last block the old software makes). A fix that does not
+  # change consensus: {name: v1.0.1, image: nirachain/nirad:v1.0.1, mode: rolling}.
+  upgrades: []
   roles:
-    validator: {}         # stuck validator: alert only, a person decides
+    validator: {signer: true}   # stuck: alert only, a person decides; upgraded last; no snapshots
     full: {onStuck: restart}
     rpc: {onStuck: restart}
     archive:

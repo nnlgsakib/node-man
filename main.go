@@ -75,8 +75,17 @@ func runOperator() error {
 	if err != nil {
 		return err
 	}
+	ns := os.Getenv("POD_NAMESPACE")
+	if ns == "" {
+		ns = "node-man"
+	}
+	// uncached reader: the operator may read only its own key Secret, not list Secrets
+	key, err := operator.LoadKey(context.Background(), mgr.GetClient(), mgr.GetAPIReader(), ns)
+	if err != nil {
+		return fmt.Errorf("operator key: %w", err)
+	}
 	r := &operator.Reconciler{Client: mgr.GetClient(), Image: image, HTTP: &http.Client{Timeout: 5 * time.Second},
-		Alerter: alerter, Events: mgr.GetEventRecorderFor("node-man")}
+		Alerter: alerter, Events: mgr.GetEventRecorderFor("node-man"), Key: key, Namespace: ns}
 	if err := r.Setup(mgr); err != nil {
 		return err
 	}
