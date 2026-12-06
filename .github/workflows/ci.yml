@@ -1,0 +1,21 @@
+name: ci
+on:
+  push: {branches: [main]}
+  pull_request:
+  workflow_call:   # the release runs it first
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version-file: go.mod}
+      - name: gofmt
+        run: bad=$(git ls-files -z "*.go" | xargs -0 gofmt -l); echo "$bad"; test -z "$bad"
+      - run: go vet ./...
+      - run: go test ./...
+      - uses: actions/setup-node@v7
+        with: {node-version: 22}
+      - name: Headlamp plugin
+        working-directory: headlamp
+        run: npm ci --no-audit --no-fund && npm run build

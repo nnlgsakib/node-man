@@ -37,12 +37,40 @@ No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 
 ## Install
 
+From a release (pinned image; Releases below):
+
 ```bash
-kubectl apply -f deploy/crds -f deploy/operator.yaml
+gh release download v0.1.0 -R nnlgsakib/node-man -p node-man.yaml
+kubectl apply -f node-man.yaml
 ```
 
-Image: `docker build -t ghcr.io/nnlgsakib/node-man:<tag> .` (operator and supervisor in one static
-binary). `deploy/operator.yaml` names it twice: the operator's image and `NODE_MAN_IMAGE`.
+From the repo: `kubectl apply -f deploy/crds -f deploy/operator.yaml` (image `:latest`; set a version
+tag in both places it is named, the operator's image and `NODE_MAN_IMAGE`).
+
+The node-man image is private (private repo): every server pulls it with a GitHub token. On each
+server, `/etc/rancher/k3s/registries.yaml`, then `systemctl restart k3s` (or `k3s-agent`):
+
+```yaml
+configs:
+  ghcr.io:
+    auth: {username: <github user>, password: <token with read:packages>}
+```
+
+Or make the package public (GitHub: Packages, node-man, settings): nothing secret is in it.
+
+## Releases
+
+Push a tag `v1.2.3` (`v1.2.3-rc.1`: a pre-release); GitHub Actions run the tests, then publish
+(GHCR, images tagged `1.2.3`, `1.2`, `latest`):
+
+| repo | images | release assets |
+|---|---|---|
+| node-man | `ghcr.io/nnlgsakib/node-man` | `node-man.yaml` (CRDs + operator, pinned) |
+| nira-node | `ghcr.io/nnlgsakib/nirad` | `nirad` linux/amd64 + sha256 |
+| nira-explorer | `ghcr.io/nnlgsakib/nira-blockscout`, `-frontend` | |
+
+New node-man: apply the new `node-man.yaml`; the nodes roll one at a time (Rollout). New nirad:
+an entry in the Chain's `upgrades` (Upgrades). CI (`ci.yml`) runs on pushes and pull requests.
 
 ## A chain
 
@@ -112,8 +140,8 @@ already (genesis validators); a new validator makes its keys in the cluster.
 
 ```yaml
 upgrades:
-  - {name: v1.0.1, image: nirachain/nirad:v1.0.1, mode: rolling}
-  - {name: v2, image: nirachain/nirad:v2, mode: at-height, height: 99999}
+  - {name: v1.0.1, image: ghcr.io/nnlgsakib/nirad:1.0.1, mode: rolling}
+  - {name: v2, image: ghcr.io/nnlgsakib/nirad:2.0.0, mode: at-height, height: 99999}
 ```
 
 - `rolling`: now, through the rollout below. For releases that keep consensus, or software that

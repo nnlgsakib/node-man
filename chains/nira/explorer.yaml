@@ -7,7 +7,7 @@
 #   - optional, genesis accounts in the explorer: the network generator's chainspec.json,
 #     kubectl -n <ns> create configmap nira-chainspec --from-file=chainspec.json
 #   - kubectl -n <ns> apply -f chains/nira/explorer.yaml
-# Images: build with nira-node scripts/blockscout.sh, push to your registry, set them below.
+# Images: releases of github.com/nnlgsakib/nira-explorer (tag v1.2.3: image tag 1.2.3).
 apiVersion: v1
 kind: Service
 metadata: {name: explorer-db}
@@ -87,7 +87,7 @@ spec:
       nodeSelector: {kubernetes.io/hostname: vps1}
       containers:
         - name: blockscout
-          image: nira-blockscout:dev
+          image: ghcr.io/nnlgsakib/nira-blockscout:0.1.0
           command: [sh, -c, 'bin/blockscout eval "Elixir.Explorer.ReleaseTasks.create_and_migrate()" && exec bin/blockscout start']
           env:
             - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: explorer, key: db-password}}}
@@ -138,7 +138,7 @@ spec:
       nodeSelector: {kubernetes.io/hostname: vps1}
       containers:
         - name: frontend
-          image: nira-blockscout-frontend:dev
+          image: ghcr.io/nnlgsakib/nira-blockscout-frontend:0.1.0
           env:   # the browser reaches the API on the same host (/api, /socket)
             - {name: NEXT_PUBLIC_API_HOST, value: explorer.example.org}
             - {name: NEXT_PUBLIC_API_PROTOCOL, value: https}
