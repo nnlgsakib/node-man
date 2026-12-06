@@ -7,11 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -42,8 +43,14 @@ const (
 
 type Reconciler struct {
 	client.Client
-	Image string // node-man's own image (installs the supervisor into node pods)
-	HTTP  *http.Client
+	Image   string // node-man's own image (installs the supervisor into node pods)
+	HTTP    *http.Client
+	Alerter *Alerter             // nil: alerts only as Kubernetes events
+	Events  record.EventRecorder // nil in tests
+
+	mu        sync.Mutex
+	sent      map[string][]string  // alerts sent per node (namespace/name)
+	restarted map[string]time.Time // last stuck restart per node
 }
 
 func (r *Reconciler) Setup(mgr ctrl.Manager) error {
@@ -84,11 +91,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.apply(ctx, &n, &c); err != nil {
 		return ctrl.Result{}, err
 	}
-	peers, err := r.peers(ctx, &c)
+	var nodes v1.NodeList
+	if err := r.List(ctx, &nodes, client.InNamespace(c.Namespace)); err != nil {
+		return ctrl.Result{}, err
+	}
+	peers, err := r.peers(ctx, &c, nodes.Items)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	oldPhase := n.Status.Phase
 	r.observe(ctx, &n, &c, peers)
+	r.health(ctx, &n, &c, nodes.Items, oldPhase)
 	n.Status.Updated = metav1.Now()
 	return ctrl.Result{RequeueAfter: poll}, client.IgnoreNotFound(r.Status().Update(ctx, &n))
 }
@@ -222,20 +235,16 @@ func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, port
 }
 
 // peers rebuilds the chain's peer list (ConfigMap <chain>-peers) from its nodes' identities.
-func (r *Reconciler) peers(ctx context.Context, c *v1.Chain) (string, error) {
+func (r *Reconciler) peers(ctx context.Context, c *v1.Chain, nodes []v1.Node) (string, error) {
 	if c.Spec.Peers == nil {
 		return "", nil
-	}
-	var nodes v1.NodeList
-	if err := r.List(ctx, &nodes, client.InNamespace(c.Namespace)); err != nil {
-		return "", err
 	}
 	t, err := template.New("").Option("missingkey=error").Parse(c.Spec.Peers.Format)
 	if err != nil {
 		return "", err
 	}
 	var lines []string
-	for _, n := range nodes.Items {
+	for _, n := range nodes {
 		if n.Spec.Chain != c.Name || n.Status.Fields["id"] == "" {
 			continue
 		}
@@ -259,25 +268,15 @@ func (r *Reconciler) peers(ctx context.Context, c *v1.Chain) (string, error) {
 // observe reads the supervisor, carries out hold/release/restart, runs the probes and sets the status.
 func (r *Reconciler) observe(ctx context.Context, n *v1.Node, c *v1.Chain, peers string) {
 	lg := log.FromContext(ctx)
-	base := fmt.Sprintf("http://%s.%s.svc:%d", n.Name, n.Namespace, supervisor.Port)
+	base := supervisorURL(n)
 	var st supervisor.State
 	if err := r.getJSON(base+"/state", &st); err != nil {
 		n.Status.Phase = "Pending"
 		return
 	}
-	post := func(path string) {
-		var body io.Reader
-		if path == "/peers" {
-			body = strings.NewReader(peers)
-		}
-		if resp, err := r.HTTP.Post(base+path, "text/plain", body); err != nil {
-			lg.Error(err, "supervisor", "path", path)
-		} else {
-			resp.Body.Close()
-		}
-	}
+	post := func(path string) { r.post(ctx, n, path, "") }
 	if c.Spec.Peers != nil {
-		post("/peers")
+		r.post(ctx, n, "/peers", peers)
 	}
 	switch {
 	case n.Spec.Hold && st.Held == "":
@@ -304,7 +303,7 @@ func (r *Reconciler) observe(ctx context.Context, n *v1.Node, c *v1.Chain, peers
 		}
 	}
 	n.Status.Held, n.Status.Restarts, n.Status.LastExit = st.Held, st.Restarts, st.LastExit
-	fields := map[string]string{}
+	fields := map[string]string{"diskUsedPercent": fmt.Sprint(st.DiskUsedPercent)}
 	if st.Identity != "" {
 		fields["id"] = st.Identity
 	}
@@ -402,4 +401,18 @@ func lookup(doc any, path string) (string, bool) {
 	default:
 		return fmt.Sprint(v), true
 	}
+}
+
+func supervisorURL(n *v1.Node) string {
+	return fmt.Sprintf("http://%s.%s.svc:%d", n.Name, n.Namespace, supervisor.Port)
+}
+
+// post sends one request to the node's supervisor; failures are logged (the next poll retries).
+func (r *Reconciler) post(ctx context.Context, n *v1.Node, path, body string) {
+	resp, err := r.HTTP.Post(supervisorURL(n)+path, "text/plain", strings.NewReader(body))
+	if err != nil {
+		log.FromContext(ctx).Error(err, "supervisor", "node", n.Name, "path", path)
+		return
+	}
+	resp.Body.Close()
 }

@@ -36,6 +36,9 @@ spec:
     - jsonPath: .status.held
       name: Held
       type: string
+    - jsonPath: .status.alerts
+      name: Alerts
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -97,6 +100,15 @@ spec:
             type: object
           status:
             properties:
+              alerts:
+                description: Alerts firing now.
+                items:
+                  type: string
+                type: array
+              behindSince:
+                description: Since when another node's progress value is higher.
+                format: date-time
+                type: string
               fields:
                 additionalProperties:
                   type: string
@@ -110,9 +122,23 @@ spec:
               phase:
                 description: Pending, Starting, Running, Held, Down.
                 type: string
+              phaseSince:
+                format: date-time
+                type: string
+              progress:
+                description: Last value of the chain's progress field, and when it
+                  changed.
+                type: string
+              progressAt:
+                format: date-time
+                type: string
               restarts:
                 format: int32
                 type: integer
+              stuckRestartAt:
+                description: Last restart by the operator because the node was stuck.
+                format: date-time
+                type: string
               updated:
                 format: date-time
                 type: string

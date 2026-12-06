@@ -48,4 +48,6 @@ spec:
           image: ghcr.io/nnlgsakib/node-man:latest   # the same image goes into node pods
           args: [operator]
           env: [{name: NODE_MAN_IMAGE, value: ghcr.io/nnlgsakib/node-man:latest}]
+          # alerts (optional): Secret node-man-alerts with NODE_MAN_ALERT_URL and NODE_MAN_ALERT_BODY
+          envFrom: [{secretRef: {name: node-man-alerts, optional: true}}]
           resources: {requests: {cpu: 50m, memory: 64Mi}}

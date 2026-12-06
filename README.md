@@ -101,6 +101,48 @@ already (genesis validators); a new validator makes its keys in the cluster.
 | upgrade one node | `spec.image` on that Node |
 | logs | `kubectl logs val1-0` or the dashboard |
 
+
+## Health and alerts
+
+Chain fields:
+
+```yaml
+health: {progress: height, stuckAfter: 2m, diskPercent: 85}
+alerts:
+  - {field: validatorStatus, values: [jailed, exiting, unbonding, tombstoned]}
+roles:
+  rpc: {onStuck: restart}      # validators: leave empty (alert only, a person decides)
+```
+
+| Alert | When |
+|---|---|
+| `held: <reason>` | held by an exit code (or a manual hold with a reason); maintenance holds do not alert |
+| `down: node software not running` / `node unreachable` | for `stuckAfter`; unreachable = pod or server gone |
+| `stuck: <progress> not moving at <value>` | behind the other nodes AND not moving, both for `stuckAfter`; restarted once per `stuckAfter` if the role says `onStuck: restart` |
+| `chain stalled: ...` | no node moved for `stuckAfter`; one alert (first node by name), **no restarts**: a halted chain has its own recovery |
+| `<field> = <value>` | a status field matches an alert rule |
+| `disk over N% full` | the node's volume |
+
+A node that does not stop on SIGTERM is killed after 30 s. Each alert is sent once when it starts
+(FIRING) and once when it ends (RESOLVED), and also recorded as a Kubernetes event on the Node.
+
+Where alerts go: Secret `node-man-alerts` in namespace `node-man` (the operator restarts to read it):
+
+```bash
+# Telegram
+kubectl -n node-man create secret generic node-man-alerts \
+  --from-literal=NODE_MAN_ALERT_URL=https://api.telegram.org/bot<token>/sendMessage \
+  --from-literal=NODE_MAN_ALERT_BODY='{"chat_id":"<chat id>","text":{{json .Text}}}'
+# Discord
+kubectl -n node-man create secret generic node-man-alerts \
+  --from-literal=NODE_MAN_ALERT_URL=https://discord.com/api/webhooks/<id>/<token> \
+  --from-literal=NODE_MAN_ALERT_BODY='{"content":{{json .Text}}}'
+kubectl -n node-man rollout restart deploy/node-man
+```
+
+Upgrading node-man: the operator takes a new image at once; node pods keep the supervisor they
+started with until they restart (`kubectl delete pod <node>-0`, one validator at a time).
+
 ## Test cluster
 
 `test/compose.yml`: three k3s "servers" in Docker. Load images with
@@ -110,12 +152,13 @@ kubectl from `alpine/k8s` on network `nira-k3s_default` with the kubeconfig in v
 
 Rehearsed 2026-12-06 with Nira: 4 genesis validators from keys Secrets, an RPC node and an
 archive node made by `init`, over 3 servers. Peering, validator status from the STAKING contract,
-maintenance hold, and a copy of a validator key (both copies held with exit code 3, the chain
-went on, release by annotation) all worked.
+maintenance hold, a copy of a validator key (both copies held with exit code 3, the chain
+went on, release by annotation), a frozen RPC node (stuck alert, restart, SIGKILL, back in sync)
+and a chain stall from holding 2 of 4 validators (one alert, no restarts) all worked.
 
 ## Next
 
-1. Faults: stuck-node detection and restart (not validators), disk alerts, alerts to chat.
+1. ~~Faults and alerts~~ (done).
 2. Upgrades at a height, one validator at a time; snapshots for new nodes.
 3. Dashboard plugin (Headlamp) with node actions.
 4. Explorer, HTTPS endpoints and monitoring for a chain.

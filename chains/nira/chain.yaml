@@ -14,6 +14,10 @@ spec:
   identity: [nirad, comet, show-node-id, --home, "{{.Home}}"]
   start: [nirad, start, --home, "{{.Home}}", --log_no_color, "--p2p.persistent_peers={{.Peers}}"]
   holdExitCodes: [3]   # doppelgänger stop: never restart on its own
+  health: {progress: height, stuckAfter: 2m, diskPercent: 85}
+  alerts:
+    - {field: validatorStatus, values: [jailed, exiting, unbonding, tombstoned]}
+    - {field: catchingUp, values: ["true"]}
   ports:
     - {name: p2p, port: 26656}
     - {name: rpc, port: 26657}
@@ -51,10 +55,11 @@ spec:
       roles: [validator]
       fields: {validatorId: id, validatorStatus: status, seated: seated, signedThisEpoch: signed_this_epoch}
   roles:
-    validator: {}
-    full: {}
-    rpc: {}
+    validator: {}         # stuck validator: alert only, a person decides
+    full: {onStuck: restart}
+    rpc: {onStuck: restart}
     archive:
+      onStuck: restart
       storage: 500Gi
       files:
         - path: config/app.toml
@@ -63,4 +68,5 @@ spec:
             [json-rpc]
             api = "eth,net,web3,txpool,nira,nirasys,debug,nirasysdebug"
     seed:
+      onStuck: restart
       args: [--p2p.seed_mode=true]

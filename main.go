@@ -70,7 +70,13 @@ func runOperator() error {
 	if image == "" {
 		return fmt.Errorf("NODE_MAN_IMAGE not set")
 	}
-	r := &operator.Reconciler{Client: mgr.GetClient(), Image: image, HTTP: &http.Client{Timeout: 5 * time.Second}}
+	// alerts: NODE_MAN_ALERT_URL (webhook) and NODE_MAN_ALERT_BODY (template over .Text)
+	alerter, err := operator.NewAlerter(os.Getenv("NODE_MAN_ALERT_URL"), os.Getenv("NODE_MAN_ALERT_BODY"))
+	if err != nil {
+		return err
+	}
+	r := &operator.Reconciler{Client: mgr.GetClient(), Image: image, HTTP: &http.Client{Timeout: 5 * time.Second},
+		Alerter: alerter, Events: mgr.GetEventRecorderFor("node-man")}
 	if err := r.Setup(mgr); err != nil {
 		return err
 	}

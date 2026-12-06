@@ -42,6 +42,21 @@ spec:
           spec:
             description: 'ChainSpec: how to run a node of this chain.'
             properties:
+              alerts:
+                description: Status fields whose values raise an alert.
+                items:
+                  properties:
+                    field:
+                      type: string
+                    values:
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - field
+                  - values
+                  type: object
+                type: array
               files:
                 description: Settings merged into the node's config files before every
                   start.
@@ -75,6 +90,24 @@ spec:
                     type: string
                 required:
                 - path
+                type: object
+              health:
+                description: Stuck and disk detection.
+                properties:
+                  diskPercent:
+                    description: Alert when the volume is this full (percent). Default
+                      85.
+                    format: int32
+                    type: integer
+                  progress:
+                    description: Status field that must keep changing, e.g. height.
+                    type: string
+                  stuckAfter:
+                    description: A node whose progress field has not changed this
+                      long is stuck. Default 2m.
+                    type: string
+                required:
+                - progress
                 type: object
               holdExitCodes:
                 description: Exit codes after which the node stays stopped (held)
@@ -245,6 +278,10 @@ spec:
                         - toml
                         type: object
                       type: array
+                    onStuck:
+                      description: 'restart: the operator restarts a stuck node (once
+                        per stuckAfter); empty: alert only.'
+                      type: string
                     storage:
                       type: string
                   type: object

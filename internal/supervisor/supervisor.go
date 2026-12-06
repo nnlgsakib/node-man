@@ -63,6 +63,8 @@ type State struct {
 	Restarts int32  `json:"restarts"`
 	LastExit *int32 `json:"lastExit,omitempty"`
 	Identity string `json:"identity,omitempty"`
+	// Percent of the home volume in use.
+	DiskUsedPercent int `json:"diskUsedPercent"`
 }
 
 type supervisor struct {
@@ -410,19 +412,42 @@ func (s *supervisor) hold(reason string) {
 	}
 }
 
+// signal stops the node: SIGTERM, then SIGKILL if it is still the running node after killAfter
+// (a hung process ignores SIGTERM).
 func (s *supervisor) signal() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.child != nil {
-		_ = s.child.Signal(syscall.SIGTERM)
+	p := s.child
+	s.mu.Unlock()
+	if p == nil {
+		return
 	}
+	_ = p.Signal(syscall.SIGTERM)
+	time.AfterFunc(killAfter, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.child == p {
+			log.Printf("node-man: node ignored SIGTERM for %s; killing it", killAfter)
+			_ = p.Kill()
+		}
+	})
+}
+
+const killAfter = 30 * time.Second
+
+// diskUsed: percent of the volume holding dir in use.
+func diskUsed(dir string) int {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil || st.Blocks == 0 {
+		return 0
+	}
+	return int(100 - st.Bavail*100/st.Blocks)
 }
 
 func (s *supervisor) api() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /state", func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
-		st := State{Running: s.child != nil, Held: s.held(), Restarts: s.restarts, LastExit: s.lastExit, Identity: s.identity}
+		st := State{Running: s.child != nil, Held: s.held(), Restarts: s.restarts, LastExit: s.lastExit, Identity: s.identity, DiskUsedPercent: diskUsed(s.cfg.Home)}
 		s.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(st)
 	})

@@ -57,6 +57,24 @@ type ChainSpec struct {
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 	// Default volume size, e.g. 100Gi.
 	Storage string `json:"storage,omitempty"`
+	// Stuck and disk detection.
+	Health *Health `json:"health,omitempty"`
+	// Status fields whose values raise an alert.
+	Alerts []AlertRule `json:"alerts,omitempty"`
+}
+
+type Health struct {
+	// Status field that must keep changing, e.g. height.
+	Progress string `json:"progress"`
+	// A node whose progress field has not changed this long is stuck. Default 2m.
+	StuckAfter *metav1.Duration `json:"stuckAfter,omitempty"`
+	// Alert when the volume is this full (percent). Default 85.
+	DiskPercent int32 `json:"diskPercent,omitempty"`
+}
+
+type AlertRule struct {
+	Field  string   `json:"field"`
+	Values []string `json:"values"`
 }
 
 type Genesis struct {
@@ -104,6 +122,8 @@ type Role struct {
 	Args    []string `json:"args,omitempty"`
 	Files   []File   `json:"files,omitempty"`
 	Storage string   `json:"storage,omitempty"`
+	// restart: the operator restarts a stuck node (once per stuckAfter); empty: alert only.
+	OnStuck string `json:"onStuck,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -149,6 +169,16 @@ type NodeStatus struct {
 	LastExit *int32            `json:"lastExit,omitempty"`
 	Fields   map[string]string `json:"fields,omitempty"`
 	Updated  metav1.Time       `json:"updated,omitempty"`
+	// Last value of the chain's progress field, and when it changed.
+	Progress   string       `json:"progress,omitempty"`
+	ProgressAt *metav1.Time `json:"progressAt,omitempty"`
+	PhaseSince *metav1.Time `json:"phaseSince,omitempty"`
+	// Since when another node's progress value is higher.
+	BehindSince *metav1.Time `json:"behindSince,omitempty"`
+	// Last restart by the operator because the node was stuck.
+	StuckRestartAt *metav1.Time `json:"stuckRestartAt,omitempty"`
+	// Alerts firing now.
+	Alerts []string `json:"alerts,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -160,6 +190,7 @@ type NodeStatus struct {
 // +kubebuilder:printcolumn:name="Height",type=string,JSONPath=`.status.fields.height`
 // +kubebuilder:printcolumn:name="Peers",type=string,JSONPath=`.status.fields.peers`
 // +kubebuilder:printcolumn:name="Held",type=string,JSONPath=`.status.held`
+// +kubebuilder:printcolumn:name="Alerts",type=string,JSONPath=`.status.alerts`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 type Node struct {
