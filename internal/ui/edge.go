@@ -97,11 +97,20 @@ func (s *Server) setEdge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if s.a.open && in.Mode != "test" && s.dashboardHost(ctx) != "" {
+		bad(w, "this dashboard runs without login (NODE_MAN_UI_NO_LOGIN): remove its address first, it never goes public")
+		return
+	}
 	switch in.Mode {
 	case "domain", "test":
 	case "cloudflare":
-		if cf, err := s.cloudflare(ctx); err != nil || cf.Tunnel == "" {
+		cf, err := s.cloudflare(ctx)
+		if err != nil || cf.Tunnel == "" {
 			bad(w, "connect Cloudflare first (API token)")
+			return
+		}
+		if h := s.dashboardHost(ctx); h != "" && zoneOf(h, cf.Zones) == "" {
+			bad(w, fmt.Sprintf("the dashboard address %s is not under your Cloudflare domains (%s): this page would be cut off. Set Dashboard address to a name under one of them first", h, strings.Join(cf.Zones, ", ")))
 			return
 		}
 	default:

@@ -38,6 +38,7 @@ import (
 const (
 	domainAnnot  = "node-man.io/domain"
 	leAnnot      = "node-man.io/letsencrypt"
+	publishAnnot = "node-man.io/publish" // published names (rpc, ws, explorer, ...); none: all
 	certResolver = "traefik.ingress.kubernetes.io/router.tls.certresolver"
 	entryPoints  = "traefik.ingress.kubernetes.io/router.entrypoints"
 	middlewares  = "traefik.ingress.kubernetes.io/router.middlewares"
@@ -105,7 +106,16 @@ func (s *Server) chainInfo(r *http.Request) (map[string]any, *v1.Chain, *kind, e
 		return nil, nil, nil, err
 	}
 	out := map[string]any{"chainId": c.Spec.Vars["chainId"], "image": c.Spec.Image, "domain": c.Annotations[domainAnnot],
-		"publicP2P": k.Net.PublicP2P.Port != "", "import": slices.Sorted(maps.Keys(k.Net.Import)), "join": k.Join != ""}
+		"publicP2P": k.Net.PublicP2P.Port != "", "import": slices.Sorted(maps.Keys(k.Net.Import)), "join": k.Join != "",
+		"letsEncrypt": c.Annotations[leAnnot] != "false"}
+	pub := []string{}
+	names := s.publishable(ctx, c)
+	for _, n := range names {
+		if published(c, n) {
+			pub = append(pub, n)
+		}
+	}
+	out["publishable"], out["publish"] = names, pub
 	if g, err := s.genesisOf(ctx, c); err == nil {
 		sum := sha256.Sum256(g)
 		var gj struct {
@@ -146,7 +156,9 @@ func (s *Server) chainInfo(r *http.Request) (map[string]any, *v1.Chain, *kind, e
 		if v.Host == "" && len(ing.Spec.Rules) > 0 {
 			v.Host = ing.Spec.Rules[0].Host
 		}
-		out["explorer"] = appURL(v.Host, v.Port, v.Plain)
+		if !v.Private {
+			out["explorer"] = appURL(v.Host, v.Port, v.Plain)
+		}
 	}
 	return out, c, k, nil
 }
@@ -278,13 +290,15 @@ func (s *Server) nodeSnapshot(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, res.Body)
 }
 
-// setDomain: the network's own domain. Its endpoints (the chain kind's list) become
-// <name>.<domain> (Cloudflare mode: flattened, see hostFor) with the rate limit; a deployed
-// explorer and faucet move under it too.
+// setDomain: the network's own domain, and which of its services are published under it. A
+// published endpoint (the chain kind's list) becomes <name>.<domain> (Cloudflare mode: flattened,
+// see hostFor) with the rate limit; a deployed explorer and faucet move under it too. Services
+// not published stay local: no endpoint, no public router.
 func (s *Server) setDomain(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Domain      string
 		LetsEncrypt bool
+		Publish     []string // nil: as before
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -294,19 +308,60 @@ func (s *Server) setDomain(w http.ResponseWriter, r *http.Request) {
 		bad(w, "domain: a name like testnet.example.org")
 		return
 	}
+	ctx := r.Context()
 	c, err := s.chainIn(r, r.PathValue("ns"))
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
-	if err := s.applyDomain(r.Context(), c, d, in.LetsEncrypt); err != nil {
+	if in.Publish != nil {
+		names := s.publishable(ctx, c)
+		for _, p := range in.Publish {
+			if !slices.Contains(names, p) {
+				bad(w, fmt.Sprintf("unknown service %s (this network has: %s)", p, strings.Join(names, ", ")))
+				return
+			}
+		}
+		if c.Annotations == nil {
+			c.Annotations = map[string]string{}
+		}
+		c.Annotations[publishAnnot] = strings.Join(in.Publish, ",")
+		if len(in.Publish) == 0 {
+			c.Annotations[publishAnnot] = "-" // nothing published (no annotation: everything)
+		}
+	}
+	if err := s.applyDomain(ctx, c, d, in.LetsEncrypt); err != nil {
 		reply(w, nil, err)
 		return
 	}
-	reply(w, "ok", s.syncTunnel(r.Context()))
+	reply(w, "ok", s.syncTunnel(ctx))
 }
 
-// applyDomain puts the network's public names under d, for the current public access mode.
+// publishable: the services a domain can publish: the chain kind's endpoints, and the explorer
+// and faucet when deployed.
+func (s *Server) publishable(ctx context.Context, c *v1.Chain) []string {
+	var names []string
+	if k, err := loadKind(kindOf(c)); err == nil {
+		for _, e := range k.Net.Domain.Endpoints {
+			names = append(names, e.Name)
+		}
+	}
+	var ing networkingv1.Ingress
+	for _, app := range []string{explorerName, faucetName} {
+		if s.c.Get(ctx, client.ObjectKey{Namespace: c.Namespace, Name: app}, &ing) == nil {
+			names = append(names, app)
+		}
+	}
+	return names
+}
+
+// published: whether the network publishes name (no choice made yet: everything).
+func published(c *v1.Chain, name string) bool {
+	p, ok := c.Annotations[publishAnnot]
+	return !ok || slices.Contains(strings.Split(p, ","), name)
+}
+
+// applyDomain puts the network's published names under d, for the current public access mode.
 func (s *Server) applyDomain(ctx context.Context, c *v1.Chain, d string, letsEncrypt bool) error {
 	ns := c.Namespace
 	k, err := loadKind(kindOf(c))
@@ -315,10 +370,16 @@ func (s *Server) applyDomain(ctx context.Context, c *v1.Chain, d string, letsEnc
 	}
 	edge := s.edge(ctx)
 	for _, e := range k.Net.Domain.Endpoints {
-		e.Host = s.hostFor(ctx, e.Name, d)
-		if i := slices.IndexFunc(c.Spec.Endpoints, func(x v1.Endpoint) bool { return x.Name == e.Name }); i >= 0 {
+		i := slices.IndexFunc(c.Spec.Endpoints, func(x v1.Endpoint) bool { return x.Name == e.Name })
+		switch {
+		case !published(c, e.Name) && i >= 0: // local: the operator removes its Service and Ingress
+			c.Spec.Endpoints = slices.Delete(c.Spec.Endpoints, i, i+1)
+		case !published(c, e.Name):
+		case i >= 0:
+			e.Host = s.hostFor(ctx, e.Name, d)
 			c.Spec.Endpoints[i] = e
-		} else {
+		default:
+			e.Host = s.hostFor(ctx, e.Name, d)
 			c.Spec.Endpoints = append(c.Spec.Endpoints, e)
 		}
 	}
@@ -353,7 +414,7 @@ func (s *Server) applyDomain(ctx context.Context, c *v1.Chain, d string, letsEnc
 		var v explorerValues
 		json.Unmarshal([]byte(ing.Annotations[valuesAnnot]), &v)
 		if v.Host != "" { // deployed by the dashboard: it knows its values
-			v.Host, v.RPCURL = s.hostFor(ctx, "explorer", d), rpc
+			v.Host, v.RPCURL, v.Private = s.hostFor(ctx, "explorer", d), rpc, !published(c, explorerName)
 			s.edgeValues(ctx, letsEncrypt, &v.Port, &v.CertResolver, &v.Plain)
 			if err := s.applyExplorer(ctx, ns, k.Explorer, v); err != nil {
 				return fmt.Errorf("explorer: %w", err)
@@ -364,7 +425,7 @@ func (s *Server) applyDomain(ctx context.Context, c *v1.Chain, d string, letsEnc
 		var v faucetValues
 		json.Unmarshal([]byte(ing.Annotations["node-man.io/"+faucetName]), &v)
 		if v.Host != "" {
-			v.Host = s.hostFor(ctx, "faucet", d)
+			v.Host, v.Private = s.hostFor(ctx, "faucet", d), !published(c, faucetName)
 			var port string
 			s.edgeValues(ctx, letsEncrypt, &port, &v.CertResolver, &v.Plain)
 			v.ProxyCount = s.proxyCount(ctx)
@@ -402,7 +463,7 @@ func (s *Server) dns(w http.ResponseWriter, r *http.Request) {
 		hosts = append(hosts, e.Host)
 	}
 	var ing networkingv1.Ingress
-	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: explorerName}, &ing) == nil && len(ing.Spec.Rules) > 0 {
+	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: explorerName}, &ing) == nil && len(ing.Spec.Rules) > 0 && !local(&ing) {
 		hosts = append(hosts, ing.Spec.Rules[0].Host)
 	}
 	edge := s.edgeIPs(ctx)
@@ -445,6 +506,10 @@ func (s *Server) setDashboardHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := strings.ToLower(strings.TrimSpace(in.Host))
+	if s.a.open && s.edge(r.Context()).Mode != "test" {
+		bad(w, "this dashboard runs without login (NODE_MAN_UI_NO_LOGIN): it never gets a public address")
+		return
+	}
 	if errs := validation.IsDNS1123Subdomain(h); len(errs) > 0 || !strings.Contains(h, ".") {
 		bad(w, "address: a name like dashboard.example.org")
 		return
@@ -578,7 +643,7 @@ func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 		"Peers": strings.Join(peers, ","), "Endpoints": eps, "Explorer": out["explorer"],
 		"GenesisSHA256": "", "GenesisURL": "", "StateSync": "", "Snapshot": nil, "Faucet": ""}
 	var fi networkingv1.Ingress
-	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: faucetName}, &fi) == nil && len(fi.Spec.Rules) > 0 {
+	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: faucetName}, &fi) == nil && len(fi.Spec.Rules) > 0 && !local(&fi) {
 		d["Faucet"] = s.edge(ctx).url(fi.Spec.Rules[0].Host, false)
 	}
 	if ss, ok := out["stateSync"].(map[string]any); ok && ss["config"] != nil {

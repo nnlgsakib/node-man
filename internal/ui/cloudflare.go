@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -21,6 +22,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
+
+	v1 "github.com/nnlgsakib/node-man/api/v1alpha1"
 )
 
 // Cloudflare Tunnel: every public name reaches Traefik through cloudflared (a Deployment, two
@@ -30,14 +33,19 @@ import (
 // to the tunnel) in step with the cluster's Ingresses, and lets Traefik see the real client IPs.
 
 const (
+	privateClass  = "node-man-private" // Ingress class of local-only apps: no router serves it
 	cfSecret      = "node-man-cloudflare"
 	cfImage       = "cloudflare/cloudflared:2026.12.0"
 	cfTunnelName  = "node-man"
 	traefikOrigin = "https://traefik.kube-system.svc:443"
 	podCIDR       = "10.42.0.0/16" // ponytail: k3s default; read the cluster's when someone changes it
 	trustArg      = "--entryPoints.websecure.forwardedHeaders.trustedIPs=" + podCIDR
-	ourTraefik    = "node-man.io/cloudflare" // on the HelmChartConfig: "made" (ours) or "changed"
+	ourTraefik    = "node-man.io/cloudflare"       // on the HelmChartConfig: "made" (ours) or "changed"
+	savedTraefik  = "node-man.io/cloudflare-saved" // the Service settings it had before
 )
+
+// tunnelHint: what tunnel calls need when Cloudflare refuses them
+const tunnelHint = ". The token needs Account · Cloudflare Tunnel · Edit (Read is not enough; newer dashboards may call it Cloudflare One Connector: cloudflared), and Zero Trust set up once on the account (one.dash.cloudflare.com: pick a team name and the Free plan)"
 
 var cfAPI = "https://api.cloudflare.com/client/v4" // tests point it at a fake
 
@@ -117,7 +125,7 @@ func cf(ctx context.Context, token, method, path string, in, out any) error {
 	if !env.Success {
 		msgs := []string{}
 		for _, e := range env.Errors {
-			msgs = append(msgs, e.Message)
+			msgs = append(msgs, fmt.Sprintf("%s (code %d)", e.Message, e.Code))
 		}
 		return fmt.Errorf("cloudflare: %s", strings.Join(msgs, "; "))
 	}
@@ -148,9 +156,16 @@ func (s *Server) connectCloudflare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, tok := r.Context(), strings.TrimSpace(in.Token)
+	if _, after, ok := strings.Cut(tok, "Bearer "); ok && len(strings.Fields(after)) > 0 { // the test line Cloudflare shows: its token
+		tok = strings.Trim(strings.Fields(after)[0], `"'`)
+	}
 	var zones []cfZone
 	if err := cf(ctx, tok, "GET", "/zones?per_page=50", nil, &zones); err != nil {
-		bad(w, err.Error())
+		if cf(ctx, tok, "GET", "/user/tokens/verify", nil, nil) == nil {
+			bad(w, fmt.Sprintf("%v. The token works but cannot list your domains: give it Zone · Zone · Read and Zone · DNS · Edit on your domain", err))
+		} else {
+			bad(w, fmt.Sprintf("%v. Cloudflare does not accept this token: paste the token itself, the long value shown once right after Create Token (not its name or ID, not the Global API Key, not an Origin CA key); in the token's settings, no IP filter and no end date in the past. If unsure, roll it (… → Roll) and paste the new value", err))
+		}
 		return
 	}
 	if len(zones) == 0 {
@@ -163,7 +178,7 @@ func (s *Server) connectCloudflare(w http.ResponseWriter, r *http.Request) {
 	}
 	var tunnels []struct{ ID string }
 	if err := cf(ctx, tok, "GET", "/accounts/"+st.Account+"/cfd_tunnel?is_deleted=false&name="+cfTunnelName, nil, &tunnels); err != nil {
-		bad(w, err.Error()+" (the token needs Account: Cloudflare Tunnel Edit)")
+		bad(w, "listing tunnels: "+err.Error()+tunnelHint)
 		return
 	}
 	if len(tunnels) > 0 {
@@ -171,13 +186,13 @@ func (s *Server) connectCloudflare(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var t struct{ ID string }
 		if err := cf(ctx, tok, "POST", "/accounts/"+st.Account+"/cfd_tunnel", map[string]any{"name": cfTunnelName, "config_src": "cloudflare"}, &t); err != nil {
-			bad(w, err.Error())
+			bad(w, "making the tunnel: "+err.Error()+tunnelHint)
 			return
 		}
 		st.Tunnel = t.ID
 	}
 	if err := cf(ctx, tok, "GET", "/accounts/"+st.Account+"/cfd_tunnel/"+st.Tunnel+"/token", nil, &st.RunToken); err != nil {
-		bad(w, err.Error())
+		bad(w, "reading the tunnel's run token: "+err.Error()+tunnelHint)
 		return
 	}
 	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: s.ns, Name: cfSecret}}
@@ -248,8 +263,26 @@ func (s *Server) publicHosts(ctx context.Context) ([]string, error) {
 	if err := s.c.List(ctx, &l); err != nil {
 		return nil, err
 	}
+	// endpoints: as the Chains list them now (the operator removes an unpublished one's Ingress a
+	// moment later)
+	var cl v1.ChainList
+	if err := s.c.List(ctx, &cl); err != nil {
+		return nil, err
+	}
+	listed := map[string]bool{}
+	for _, c := range cl.Items {
+		for _, e := range c.Spec.Endpoints {
+			listed[c.Namespace+"/"+c.Name+"/"+e.Host] = true
+		}
+	}
 	var hosts []string
 	for _, ing := range l.Items {
+		if local(&ing) {
+			continue
+		}
+		if of := ing.Labels["node-man.io/endpoint-of"]; of != "" && len(ing.Spec.Rules) > 0 && !listed[ing.Namespace+"/"+of+"/"+ing.Spec.Rules[0].Host] {
+			continue
+		}
 		for _, r := range ing.Spec.Rules {
 			if r.Host != "" && !strings.HasSuffix(r.Host, ".localhost") {
 				hosts = append(hosts, r.Host)
@@ -441,11 +474,41 @@ func (s *Server) traefikForTunnel(ctx context.Context, on bool) error {
 	if svc == nil {
 		svc = map[string]any{}
 	}
+	spec, _ := svc["spec"].(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+	}
+	a := hc.GetAnnotations()
+	if a == nil {
+		a = map[string]string{}
+	}
+	// the Service's own type and externalTrafficPolicy (not allowed on ClusterIP) are set aside
+	// while the tunnel is on, and put back after
+	if on && mark == "" {
+		saved := map[string]any{}
+		for _, k := range []string{"type", "externalTrafficPolicy"} {
+			if v, ok := spec[k]; ok {
+				saved[k] = v
+			}
+		}
+		b, _ := json.Marshal(saved)
+		a[savedTraefik] = string(b)
+	}
+	delete(spec, "type")
+	delete(spec, "externalTrafficPolicy")
+	delete(svc, "type") // not a key of this chart (an earlier node-man wrote it)
 	if on {
 		args = append(args, trustArg)
-		svc["type"] = "ClusterIP"
+		spec["type"] = "ClusterIP"
 	} else {
-		delete(svc, "type")
+		saved := map[string]any{}
+		json.Unmarshal([]byte(a[savedTraefik]), &saved)
+		maps.Copy(spec, saved)
+		delete(a, savedTraefik)
+	}
+	svc["spec"] = spec
+	if len(spec) == 0 {
+		delete(svc, "spec")
 	}
 	vals["additionalArguments"], vals["service"] = args, svc
 	if len(args) == 0 {
@@ -459,10 +522,6 @@ func (s *Server) traefikForTunnel(ctx context.Context, on bool) error {
 		return err
 	}
 	unstructured.SetNestedField(hc.Object, string(b), "spec", "valuesContent")
-	a := hc.GetAnnotations()
-	if a == nil {
-		a = map[string]string{}
-	}
 	switch {
 	case !on:
 		delete(a, ourTraefik)
@@ -505,4 +564,10 @@ func (s *Server) tunnelHealth(ctx context.Context, st cfState) string {
 		return ""
 	}
 	return t.Status
+}
+
+// local: an app kept off the public routers (not published).
+func local(ing *networkingv1.Ingress) bool {
+	c := ing.Spec.IngressClassName
+	return c != nil && *c == privateClass
 }

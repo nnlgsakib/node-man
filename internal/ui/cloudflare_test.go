@@ -179,7 +179,7 @@ func TestCloudflareTunnel(t *testing.T) {
 	if w := call("good"); w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
-	call("good") // again: the same tunnel, not a second one
+	call(`curl \"https://api.cloudflare.com/client/v4/user/tokens/verify\" -H \"Authorization: Bearer good\"`) // again, as the test line Cloudflare shows: the same tunnel, not a second one
 	if len(f.tunnels) != 1 {
 		t.Fatalf("tunnels %v", f.tunnels)
 	}
@@ -266,7 +266,7 @@ func TestTraefikMerge(t *testing.T) {
 	}
 	s.traefikForTunnel(ctx, true) // twice: no duplicate argument
 	v := vals()
-	if strings.Count(v, trustArg) != 1 || !strings.Contains(v, "--log.level=INFO") || !strings.Contains(v, "type: ClusterIP") || !strings.Contains(v, "externalTrafficPolicy") {
+	if strings.Count(v, trustArg) != 1 || !strings.Contains(v, "--log.level=INFO") || !strings.Contains(v, "spec:\n    type: ClusterIP") || strings.Contains(v, "externalTrafficPolicy") {
 		t.Fatal(v)
 	}
 	if err := s.traefikForTunnel(ctx, false); err != nil {
@@ -316,5 +316,71 @@ func TestRelayPorts(t *testing.T) {
 	c.Get(ctx, client.ObjectKey{Namespace: "net", Name: "boot0"}, &n1)
 	if ip, port, _, ok := s.p2pAddr(ctx, ch, n1, "p2p"); !ok || ip != "203.0.113.9" || port != 26656 {
 		t.Fatal(ip, port, ok)
+	}
+}
+
+// A network publishes only the services ticked: the others lose their endpoint, the explorer
+// stays deployed but no router serves it; names follow the Cloudflare zone.
+func TestPublish(t *testing.T) {
+	sch := runtime.NewScheme()
+	clientgoscheme.AddToScheme(sch)
+	v1.AddToScheme(sch)
+	vals, _ := json.Marshal(explorerValues{Host: "explorer.old.example.org", Server: "s1", Archive: "archive0", Title: "net", Version: "0.1.0", ChainNumber: "1"})
+	c := fake.NewClientBuilder().WithScheme(sch).WithObjects(
+		&v1.Chain{ObjectMeta: metav1.ObjectMeta{Name: "net", Namespace: "net"}},
+		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: explorerName, Namespace: "net", Annotations: map[string]string{valuesAnnot: string(vals)}}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: edgeMap, Namespace: "node-man"}, Data: map[string]string{"mode": "cloudflare"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cfSecret, Namespace: "node-man"}, Data: map[string][]byte{"zones": []byte("example.org")}},
+	).Build()
+	s := &Server{c: c, ns: "node-man"}
+	put := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("PUT", "/", strings.NewReader(body))
+		r.SetPathValue("ns", "net")
+		w := httptest.NewRecorder()
+		s.setDomain(w, r)
+		return w
+	}
+	if w := put(`{"Domain":"testnet.example.org","Publish":["rpc","nope"]}`); w.Code != 400 {
+		t.Fatalf("unknown service: %d", w.Code)
+	}
+	if w := put(`{"Domain":"testnet.example.org","Publish":["rpc","comet"]}`); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	ctx := context.Background()
+	var ch v1.Chain
+	c.Get(ctx, client.ObjectKey{Namespace: "net", Name: "net"}, &ch)
+	hosts := []string{}
+	for _, e := range ch.Spec.Endpoints {
+		hosts = append(hosts, e.Host)
+	}
+	if !slices.Equal(hosts, []string{"rpc-testnet.example.org", "comet-testnet.example.org"}) {
+		t.Fatal(hosts)
+	}
+	if !slices.Equal(s.publishable(ctx, &ch), []string{"rpc", "ws", "comet", "api", "explorer"}) {
+		t.Fatal(s.publishable(ctx, &ch))
+	}
+	var ing networkingv1.Ingress
+	c.Get(ctx, client.ObjectKey{Namespace: "net", Name: explorerName}, &ing)
+	var v explorerValues
+	json.Unmarshal([]byte(ing.Annotations[valuesAnnot]), &v)
+	if !v.Private || v.Host != "explorer-testnet.example.org" {
+		t.Fatalf("explorer %+v", v)
+	}
+	// the tunnel follows the Chain at once: an unpublished endpoint's Ingress (not yet removed by
+	// the operator) and the local explorer get no route
+	for _, h := range []string{"rpc-testnet.example.org", "ws-testnet.example.org"} {
+		c.Create(ctx, &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: h, Namespace: "net", Labels: map[string]string{"node-man.io/endpoint-of": "net"}},
+			Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{Host: h}}}})
+	}
+	if hs, _ := s.publicHosts(ctx); !slices.Equal(hs, []string{"rpc-testnet.example.org"}) {
+		t.Fatal(hs)
+	}
+	// nothing published
+	if w := put(`{"Domain":"testnet.example.org","Publish":[]}`); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	c.Get(ctx, client.ObjectKey{Namespace: "net", Name: "net"}, &ch)
+	if len(ch.Spec.Endpoints) != 0 || published(&ch, "rpc") {
+		t.Fatal(ch.Spec.Endpoints)
 	}
 }

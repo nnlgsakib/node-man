@@ -2,6 +2,7 @@
 # verifier, backend and frontend, reading an archive node, on one HTTPS host. A template: the
 # dashboard fills it (Explorer, Deploy). Values: .Host .Port (public port, empty: the default)
 # .RPCURL .Server .Archive .Title .ChainNumber .Testnet .Version .CertResolver .Plain (plain HTTP)
+# .Private (not published: no public router)
 apiVersion: v1
 kind: Service
 metadata: {name: explorer-db}
@@ -171,6 +172,9 @@ metadata:
     traefik.ingress.kubernetes.io/router.tls.certresolver: "{{.CertResolver}}"
     {{- end}}
 spec:
+  {{- if .Private}}
+  ingressClassName: node-man-private  # local only: no router serves this class
+  {{- end}}
   {{- if not .Plain}}
   tls: [{hosts: ["{{.Host}}"]}]
   {{- end}}

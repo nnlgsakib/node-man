@@ -2,7 +2,7 @@
 # key (Secret faucet, made once by the dashboard: send coins to its address to fund it). One payout
 # per address and per IP every .Minutes. Values: .Host .Server .Provider .Amount .Minutes .Symbol
 # .Name .CaptchaSite (the secret: Secret faucet, HCAPTCHA_SECRET) .CertResolver .Namespace .ProxyCount
-# .Plain (plain HTTP)
+# .Plain (plain HTTP) .Private (not published: no public router)
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: faucet}
@@ -56,6 +56,9 @@ metadata:
     traefik.ingress.kubernetes.io/router.tls.certresolver: "{{.CertResolver}}"
     {{- end}}
 spec:
+  {{- if .Private}}
+  ingressClassName: node-man-private  # local only: no router serves this class
+  {{- end}}
   {{- if not .Plain}}
   tls: [{hosts: ["{{.Host}}"]}]
   {{- end}}

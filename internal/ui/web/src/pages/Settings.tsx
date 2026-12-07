@@ -215,7 +215,17 @@ export function PublicAccess() {
           <div className="sub">
             {cf.connected
               ? <p><Status cls={cf.error ? 'warn' : 'ok'} text={cf.error ? 'Tunnel needs attention' : 'Connected'} /> Tunnel <code>{cf.tunnel}</code> for {cf.zones?.map((z) => <code key={z}>{z} </code>)}</p>
-              : <p className="muted">Make an API token at dash.cloudflare.com, My Profile, API Tokens, with: Account, Cloudflare Tunnel, Edit; Zone, DNS, Edit; Zone, Zone, Read (your domains).</p>}
+              : <ol className="steps">
+                  <li>Set up Zero Trust once (any team name, Free plan): <a href="https://one.dash.cloudflare.com/" target="_blank" rel="noreferrer">one.dash.cloudflare.com</a></li>
+                  <li>Make an API token: <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">dash.cloudflare.com/profile/api-tokens</a>, Create Token, Custom token, with these permissions:
+                    <ul>
+                      <li>Account · Cloudflare Tunnel · Edit</li>
+                      <li>Zone · DNS · Edit</li>
+                      <li>Zone · Zone · Read</li>
+                    </ul>
+                    Zone Resources: your domain. No IP filter.</li>
+                  <li>Copy the token value (shown once) and paste it below.</li>
+                </ol>}
             {cf.error && <p className="note warn">{cf.error}</p>}
             <div className="row">
               <input type="password" value={token} onChange={(x) => setToken(x.target.value)} placeholder={cf.connected ? 'New API token (optional)' : 'Cloudflare API token'} aria-label="Cloudflare API token" autoComplete="off" style={{ flex: '1 1 260px' }} />

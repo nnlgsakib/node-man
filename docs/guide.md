@@ -199,7 +199,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.4.0 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.4.1 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -369,7 +369,6 @@ Network → **Chain** holds what outside operators need to run their own node of
 | **Bootstrap nodes** | nodes open to the internet; their addresses (`id@ip:26656`), and a **Copy** of the list for the outsiders' `persistent_peers` |
 | **For wallets and apps** | the public RPC addresses and the explorer |
 | **Faucet** | a page where anyone gets test coins (below) |
-| **Domain** | the network's own name (below) |
 | **Export** | private keys, and a copy of a node's chain data |
 
 **Bootstrap nodes.** **Add bootstrap node** makes a `full` node with p2p (port 26656) open on its
@@ -381,11 +380,12 @@ takes the next free port from 26656 and forwards to the node (wherever it runs, 
 the address shown is that server's IP and port. Open the port in that server's firewall. Two or
 three, on different servers, is good. Give outsiders the copied list.
 
-**Domain.** Type a name you own (`testnet.example.org`) and **Use this domain**: the network gets
-`rpc.`, `ws.`, `comet.` and `api.` under it (HTTPS, rate limited), and the explorer moves to
-`explorer.`. The table under it shows each name's DNS: make an A record for each (or one wildcard
-`*.testnet.example.org`) pointing at the edge server's IP shown there, then **Check again** until
-all say Ready. Changing the domain later moves everything; the old names stop.
+**Domain** (Public endpoints tab → **Domain and publishing**). Type a name you own
+(`testnet.example.org`), tick the services to publish, **Save changes**: they get `rpc.`, `ws.`,
+`comet.`, `api.`, `explorer.`, `faucet.` under it (HTTPS, rate limited); unticked ones stay local.
+The table under it shows each name's DNS: make an A record for each (or one wildcard
+`*.testnet.example.org`) pointing at the edge server's IP shown there, until all say Ready.
+Changing the domain later moves everything; the old names stop. Behind Cloudflare: section 8.1.
 
 **Export.**
 - **Download private keys**: asks your password and a code again, then saves
@@ -510,7 +510,11 @@ curl -s https://rpc.testnet.example.org -H 'content-type: application/json' \
 ```
 
 A typical set: `rpc.` (EVM JSON-RPC), `ws.` (EVM WebSocket), `comet.` (CometBFT RPC), `api.`
-(REST). The **Chain** tab's **Domain** makes exactly this set in one step (section 6.3). More
+(REST). **Public endpoints → Domain and publishing** makes this set in one step: one domain per
+network (in Cloudflare mode, picked from your Cloudflare domains), and a tick per service (JSON-RPC,
+WebSocket, CometBFT, REST, explorer, faucet): ticked ones get their address, the rest stay local
+(running, no public address). **Unpublish all** takes every address down. Below it, **Addresses
+by hand** edits each address one by one. More
 RPC nodes = more capacity; a node that goes down drops out of the rotation.
 
 ### 8.1 Public access: your domain, Cloudflare Tunnel or test names
@@ -534,6 +538,10 @@ dashboard address) reaches the cluster. Changing it makes them all again.
    proxied CNAME for each name (`→ <tunnel>.cfargotunnel.com`; an A record it made earlier for
    the edge server is replaced), and hides Traefik from the servers' own ports (80/443 closed;
    only `cloudflared` reaches it). Every 2 minutes it checks again.
+   First set **Settings → Dashboard address** to a name under your Cloudflare domain
+   (`dashboard.example.org`): node-man refuses the switch otherwise, since the dashboard would
+   lose its way in. Without an address, reach it with
+   `kubectl -n node-man port-forward svc/node-man-ui 8080:80` (http://localhost:8080).
 4. Names stay one level under your Cloudflare domain, so the free certificate covers them:
    network domain `testnet.example.org` → `rpc-testnet.example.org`,
    `explorer-testnet.example.org`. A domain equal to the zone gives `rpc.example.org`.
@@ -551,7 +559,7 @@ p2p (bootstrap nodes) is plain TCP and does not go through Cloudflare: see **Boo
 (section 6.3) for servers without a public IP.
 
 **Test names.** For a lab: **Public access → Test names**, the port your edge answers on (80, or
-the one Docker maps). A network's **Domain** box then offers `<network>.localhost` and
+the one Docker maps). **Domain and publishing** then offers `<network>.localhost` and
 `<network>.<edge-ip>.sslip.io`; URLs everywhere carry `http://` and the port.
 
 ---
@@ -630,7 +638,7 @@ CPU, memory and disk.
 ## 12. Upgrading node-man
 
 ```bash
-gh release download v0.4.0 -R nnlgsakib/node-man -p node-man.yaml --clobber
+gh release download v0.4.1 -R nnlgsakib/node-man -p node-man.yaml --clobber
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ```
 

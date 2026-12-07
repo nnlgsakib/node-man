@@ -24,6 +24,7 @@ type faucetValues struct {
 	Amount                                                                     float64
 	Minutes, ProxyCount                                                        int
 	Plain                                                                      bool // plain HTTP (public access: test)
+	Private                                                                    bool // not published: no public router
 }
 
 const faucetName = "faucet"

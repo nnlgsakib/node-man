@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, type Endpoint, type Network, type NodeInfo, type Server, type Snapshot, type Upgrade } from '../api';
 import { Confirm, Dialog, Icon, Status, StreamLog, ago, phaseOf, usePoll } from '../ui';
 import { Chain } from './Chain';
+import { Publish } from './Publish';
 
 const tabs = [['nodes', 'Nodes'], ['chain', 'Chain'], ['explorer', 'Explorer'], ['endpoints', 'Public endpoints'], ['software', 'Software'], ['events', 'Events'], ['manage', 'Manage']];
 
@@ -315,22 +316,33 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
 const portsHint: Record<string, string> = { evm: 'EVM JSON-RPC', 'evm-ws': 'EVM WebSocket', rpc: 'CometBFT RPC', rest: 'REST API' };
 
 function Endpoints({ ns, net, reload }: { ns: string; net: Network; reload: () => void }) {
+  return (
+    <>
+      <Publish ns={ns} onSaved={reload} />
+      <ByHand key={JSON.stringify(net.chain.endpoints ?? [])} ns={ns} net={net} reload={reload} />
+    </>
+  );
+}
+
+// ByHand: every address, edited one by one (the panel above makes the usual set)
+function ByHand({ ns, net, reload }: { ns: string; net: Network; reload: () => void }) {
+  const mode = usePoll<{ mode: string }>('/api/settings/edge', 600000).data?.mode ?? 'domain';
   const ann = net.chain.ingress?.annotations ?? {};
   const [rows, setRows] = useState<Endpoint[]>(net.chain.endpoints ?? []);
   const [tls, setTls] = useState(ann['traefik.ingress.kubernetes.io/router.tls.certresolver'] === 'letsencrypt' || !net.chain.ingress);
   const [limit, setLimit] = useState(!!ann['traefik.ingress.kubernetes.io/router.middlewares'] || !net.chain.ingress);
   const [msg, setMsg] = useState('');
   const save = async () => {
-    const a: Record<string, string> = { 'traefik.ingress.kubernetes.io/router.entrypoints': 'websecure' };
-    if (tls) a['traefik.ingress.kubernetes.io/router.tls.certresolver'] = 'letsencrypt';
+    const a: Record<string, string> = { 'traefik.ingress.kubernetes.io/router.entrypoints': mode === 'test' ? 'web' : 'websecure' };
+    if (tls && mode === 'domain') a['traefik.ingress.kubernetes.io/router.tls.certresolver'] = 'letsencrypt';
     if (limit) a['traefik.ingress.kubernetes.io/router.middlewares'] = `${ns}-ratelimit@kubernetescrd`;
     try { await api.put(`/api/networks/${ns}/chain`, { Endpoints: rows.filter((r) => r.host), Ingress: { annotations: a } }); setMsg('Saved'); reload(); }
     catch (e) { setMsg((e as Error).message); }
   };
   const edit = (i: number, k: keyof Endpoint, v: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   return (
-    <section className="panel">
-      <div className="phead"><h2>Public endpoints</h2><span className="note">Each address is served by every running node of its role</span></div>
+    <details className="panel">
+      <summary className="phead"><h2>Addresses by hand</h2><span className="note">Each address is served by every running node of its role</span></summary>
       <div className="pbody">
         <table>
           <thead><tr><th>Name</th><th>Address</th><th>Served by</th><th>Port</th><th /></tr></thead>
@@ -346,12 +358,12 @@ function Endpoints({ ns, net, reload }: { ns: string; net: Network; reload: () =
           </tbody>
         </table>
         <div className="row"><button className="btn" onClick={() => setRows([...rows, { name: 'rpc' + (rows.length || ''), host: '', role: 'rpc', port: 'evm' }])}><Icon name="plus" />Add endpoint</button></div>
-        <label className="check"><input type="checkbox" checked={tls} onChange={(e) => setTls(e.target.checked)} />HTTPS certificates from Let's Encrypt (needs real DNS names)</label>
+        {mode === 'domain' && <label className="check"><input type="checkbox" checked={tls} onChange={(e) => setTls(e.target.checked)} />HTTPS certificates from Let's Encrypt (needs real DNS names)</label>}
         <label className="check"><input type="checkbox" checked={limit} onChange={(e) => setLimit(e.target.checked)} />Rate limit: 20 requests a second per client, bursts of 50</label>
-        <p className="note">DNS: an A record for each address, pointing at your edge server.</p>
+        {mode === 'domain' && <p className="note">DNS: an A record for each address, pointing at your edge server.</p>}
         <div className="row"><button className="btn primary" onClick={save}>Save endpoints</button>{msg && <span className="note">{msg}</span>}</div>
       </div>
-    </section>
+    </details>
   );
 }
 

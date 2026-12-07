@@ -14,7 +14,6 @@ interface Info {
   stateSync?: { every: number; role: string; rpc?: string; firstAt?: number; config?: string };
   join: boolean;
 }
-interface Dns { edge: string[]; records: { Host: string; Got: string[] | null; OK: boolean }[] }
 
 export function Chain({ ns, net, onBootstrap }: { ns: string; net: Network; onBootstrap: () => void }) {
   const info = usePoll<Info>(`/api/networks/${ns}/info`, 10000);
@@ -82,62 +81,9 @@ export function Chain({ ns, net, onBootstrap }: { ns: string; net: Network; onBo
       )}
 
       <Faucet ns={ns} domain={i.domain} />
-      <Domain ns={ns} info={i} reload={info.reload} />
+      <p className="note">Domain and which services are public: the <a href={`#/n/${ns}/endpoints`}>Public endpoints</a> tab.</p>
       <Exports ns={ns} net={net} />
     </div>
-  );
-}
-
-function Domain({ ns, info, reload }: { ns: string; info: Info; reload: () => void }) {
-  const [d, setD] = useState(info.domain);
-  const [le, setLe] = useState(true);
-  const [msg, setMsg] = useState('');
-  const [busy, setBusy] = useState(false);
-  const edge = usePoll<{ mode: string; cloudflare: { error: string } }>('/api/settings/edge', 60000);
-  const mode = edge.data?.mode || 'domain';
-  const names = usePoll<{ localhost: string; sslip?: string }>(mode === 'test' ? `/api/settings/edge/suggest?net=${ns}` : null, 600000);
-  const dns = usePoll<Dns>(info.domain && mode !== 'cloudflare' ? `/api/networks/${ns}/dns` : null, 60000);
-  const save = async () => {
-    setBusy(true); setMsg('');
-    try { await api.put(`/api/networks/${ns}/domain`, { Domain: d, LetsEncrypt: le }); setMsg('Saved'); reload(); dns.reload(); }
-    catch (e) { setMsg((e as Error).message); }
-    setBusy(false);
-  };
-  return (
-    <section className="panel">
-      <div className="phead"><h2>Domain</h2></div>
-      <div className="pbody">
-        <p className="muted">{mode === 'cloudflare'
-          ? <>A name under one of your Cloudflare domains. Its addresses become <code>rpc-</code>, <code>ws-</code>, <code>comet-</code> and <code>api-</code> names one level under that domain, and the explorer <code>explorer-</code>. Cloudflare's DNS is set for you.</>
-          : <>A name you own for this network. Its addresses become <code>rpc.</code>, <code>ws.</code>, <code>comet.</code> and <code>api.</code> under it, and the explorer moves to <code>explorer.</code>.</>}</p>
-        <div className="row">
-          <input className="mono" value={d} onChange={(e) => setD(e.target.value)} placeholder="testnet.example.org" aria-label="Domain" style={{ flex: '1 1 260px' }} />
-          <button className="btn primary" disabled={busy || !d} onClick={save}>Use this domain</button>
-          {msg && <span className="note">{msg}</span>}
-        </div>
-        {names.data && (
-          <div className="row">
-            <span className="muted">Test names:</span>
-            <button className="btn ghost" onClick={() => setD(names.data!.localhost)} title="Works on this machine: browsers resolve any .localhost name">{names.data.localhost}</button>
-            {names.data.sslip && <button className="btn ghost" onClick={() => setD(names.data!.sslip!)} title="Works on any machine that reaches the edge server: public wildcard DNS">{names.data.sslip}</button>}
-          </div>)}
-        {mode === 'domain' && <label className="check"><input type="checkbox" checked={le} onChange={(e) => setLe(e.target.checked)} />HTTPS certificates from Let's Encrypt</label>}
-        {mode === 'cloudflare' && edge.data?.cloudflare.error && <p className="note warn">Cloudflare: {edge.data.cloudflare.error}</p>}
-        {dns.data && (
-          <>
-            {mode === 'domain' && <p className="note">DNS: an A record for each name below, pointing at {dns.data.edge.length ? dns.data.edge.map((ip) => <code key={ip}>{ip} </code>) : 'your edge server'}. A wildcard record <code>*.{info.domain}</code> covers them all.</p>}
-            <table>
-              <thead><tr><th>Name</th><th>Points at</th><th>DNS</th></tr></thead>
-              <tbody>{dns.data.records.map((r) => (
-                <tr key={r.Host}><td><code>{r.Host}</code></td><td>{r.Got?.join(', ') || <span className="muted">nothing</span>}</td>
-                  <td><Status cls={r.OK ? 'ok' : 'warn'} text={r.OK ? 'Ready' : r.Got?.length ? 'Wrong address' : 'Missing'} /></td></tr>))}
-              </tbody>
-            </table>
-            <div className="row"><button className="btn ghost" onClick={dns.reload}>Check again</button></div>
-          </>
-        )}
-      </div>
-    </section>
   );
 }
 
@@ -209,7 +155,7 @@ function StateSync({ s }: { s: NonNullable<Info['stateSync']> }) {
     <div>
       <div className="row"><b>State sync</b><span className="note">In their node's <code>config/config.toml</code>: it starts from a recent state in minutes instead of syncing every block. Add the bootstrap nodes as peers too.</span><Copy text={text} /></div>
       <pre className="log">{text}</pre>
-      {!s.rpc && <p className="note">Give the network a CometBFT endpoint first (Domain below makes <code>comet.</code>).</p>}
+      {!s.rpc && <p className="note">Publish the network's CometBFT RPC first (Public endpoints tab).</p>}
     </div>
   );
 }

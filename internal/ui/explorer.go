@@ -32,6 +32,7 @@ type explorerValues struct {
 	ChainNumber                                                       string
 	Testnet, Paused                                                   bool // Paused: no part runs; data and settings stay
 	Plain                                                             bool // plain HTTP (public access: test)
+	Private                                                           bool // not published: no public router
 }
 
 const (
