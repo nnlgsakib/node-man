@@ -44,7 +44,7 @@ No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 From a release (pinned image; Releases below):
 
 ```bash
-gh release download v0.2.1 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.3.0 -R nnlgsakib/node-man -p node-man.yaml
 kubectl apply -f node-man.yaml
 ```
 

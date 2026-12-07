@@ -14,3 +14,24 @@ profiles:
   devnet: {profile: devnet, chainId: nira_9988991-1, vars: {timeoutCommit: 1s}}
   testnet: {profile: mainnet, chainId: nira_9988992-1, vars: {timeoutCommit: 2s}}
   mainnet: {profile: mainnet, chainId: "", vars: {timeoutCommit: 2s}}
+# Importing a node's keys (a validator moved here): each file the dashboard accepts, and where it
+# goes in the node's home. The node's init runs first; these files replace its own.
+import:
+  priv_validator_key.json: config/priv_validator_key.json   # the validator's signing key
+  node_key.json: config/node_key.json                       # its p2p identity
+  priv_validator_state.json: data/priv_validator_state.json # last signed height: guards double-signing
+# A bootstrap node: reachable from the internet so other operators' nodes can peer with it. The
+# port opens on its server's public IP; args tell the node that address (templated: .IP); peer is
+# how others write it (templated: .ID .IP).
+publicP2P:
+  port: p2p
+  args: ["--p2p.external-address={{.IP}}:26656"]
+  peer: "{{.ID}}@{{.IP}}:26656"
+# A network's own domain: these endpoints under it (rpc.<domain>, ...), the explorer at
+# explorer.<domain>.
+domain:
+  endpoints:
+    - {name: rpc, role: rpc, port: evm}
+    - {name: ws, role: rpc, port: evm-ws}
+    - {name: comet, role: rpc, port: rpc}
+    - {name: api, role: rpc, port: rest}

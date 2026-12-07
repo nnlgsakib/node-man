@@ -8,10 +8,23 @@ export function Settings() {
   const [msg, setMsg] = useState('');
   const [pw, setPw] = useState({ Old: '', New: '', Code: '' });
   const [pwMsg, setPwMsg] = useState('');
-  useEffect(() => { api.get('/api/settings').then((s) => { setUrl(s.serverURL); setHasToken(s.joinToken); }); }, []);
+  const [host, setHost] = useState('');
+  const [hostMsg, setHostMsg] = useState('');
+  useEffect(() => { api.get('/api/settings').then((s) => { setUrl(s.serverURL); setHasToken(s.joinToken); setHost(s.dashboardHost || ''); }); }, []);
   return (
     <div className="page" style={{ maxWidth: 820 }}>
       <div className="head"><div><h1>Settings</h1></div></div>
+      <section className="panel">
+        <div className="phead"><h2>Dashboard address</h2></div>
+        <div className="pbody">
+          <p className="muted">A name for this dashboard, served on HTTPS with a Let's Encrypt certificate. Point its A record at your edge server first.</p>
+          <div className="row">
+            <input className="mono" value={host} onChange={(e) => setHost(e.target.value)} placeholder="dashboard.example.org" aria-label="Dashboard address" style={{ flex: '1 1 260px' }} />
+            <button className="btn primary" disabled={!host} onClick={() => api.put('/api/settings/dashboard', { Host: host }).then(() => setHostMsg(`Saved. Open https://${host}`)).catch((e) => setHostMsg(e.message))}>Save</button>
+            {hostMsg && <span className="note">{hostMsg}</span>}
+          </div>
+        </div>
+      </section>
       <section className="panel">
         <div className="phead"><h2>Joining new servers</h2></div>
         <div className="pbody">

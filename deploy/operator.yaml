@@ -22,7 +22,7 @@ rules:
     verbs: [get, list, watch, create, update, patch]
   - apiGroups: [""]
     resources: [services, configmaps]
-    verbs: [get, list, watch, create, update, patch]
+    verbs: [get, list, watch, create, update, patch, delete]   # delete: endpoints removed from a chain
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
@@ -31,7 +31,7 @@ rules:
     verbs: [get, list, watch, delete]   # rollout: restarts outdated pods one at a time
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
-    verbs: [get, list, watch, create, update, patch]
+    verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, list, watch, create, update, patch]

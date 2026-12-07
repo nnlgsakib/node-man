@@ -86,7 +86,9 @@ func (r *Reconciler) applyPolicy(ctx context.Context, n *v1.Node, c *v1.Chain, l
 				{Ports: open},
 				{Ports: []networkingv1.NetworkPolicyPort{{Port: &sup}}, From: []networkingv1.NetworkPolicyPeer{
 					{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": r.Namespace}},
-						PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "node-man"}}},
+						// the operator, and the dashboard (data export; it needs the token too)
+						PodSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+							{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"node-man", "node-man-ui"}}}}},
 					{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"node-man.io/chain": c.Name}}},
 				}},
 			},

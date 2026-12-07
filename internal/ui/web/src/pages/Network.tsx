@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type Endpoint, type Network, type NodeInfo, type Server, type Upgrade } from '../api';
 import { Confirm, Dialog, Icon, Status, StreamLog, ago, phaseOf, usePoll } from '../ui';
+import { Chain } from './Chain';
 
-const tabs = [['nodes', 'Nodes'], ['explorer', 'Explorer'], ['endpoints', 'Public endpoints'], ['software', 'Software'], ['events', 'Events'], ['manage', 'Manage']];
+const tabs = [['nodes', 'Nodes'], ['chain', 'Chain'], ['explorer', 'Explorer'], ['endpoints', 'Public endpoints'], ['software', 'Software'], ['events', 'Events'], ['manage', 'Manage']];
 
 export function NetworkPage({ ns, tab, onGone }: { ns: string; tab: string; onGone: () => void }) {
   const net = usePoll<Network>(`/api/networks/${ns}`, 5000);
   const n = net.data;
+  const [boot, setBoot] = useState(false);
   return (
     <div className="page">
       <div className="head">
@@ -20,6 +22,8 @@ export function NetworkPage({ ns, tab, onGone }: { ns: string; tab: string; onGo
         {tabs.map(([k, l]) => <a key={k} href={`#/n/${ns}/${k}`} className={tab === k ? 'on' : ''}>{l}</a>)}
       </nav>
       {n && tab === 'nodes' && <Nodes ns={ns} net={n} reload={net.reload} />}
+      {n && tab === 'chain' && <Chain ns={ns} net={n} onBootstrap={() => setBoot(true)} />}
+      {n && boot && <AddNode ns={ns} net={n} bootstrap onClose={() => { setBoot(false); net.reload(); }} />}
       {n && tab === 'explorer' && <Explorer ns={ns} net={n} />}
       {n && tab === 'endpoints' && <Endpoints ns={ns} net={n} reload={net.reload} />}
       {n && tab === 'software' && <Software ns={ns} net={n} reload={net.reload} />}
@@ -99,31 +103,45 @@ function Nodes({ ns, net, reload }: { ns: string; net: Network; reload: () => vo
   );
 }
 
-function AddNode({ ns, net, onClose }: { ns: string; net: Network; onClose: () => void }) {
+function AddNode({ ns, net, bootstrap, onClose }: { ns: string; net: Network; bootstrap?: boolean; onClose: () => void }) {
   const servers = usePoll<Server[]>('/api/servers', 60000);
-  const roles = net.roles.filter((r) => r !== 'validator');
-  const [role, setRole] = useState(roles.includes('rpc') ? 'rpc' : roles[0]);
+  const info = usePoll<{ publicP2P: boolean; import: string[] }>(`/api/networks/${ns}/info`, 600000);
+  const [keys, setKeys] = useState<Record<string, string>>({});
+  const signer = 'priv_validator_key.json' in keys;
+  const roles = net.roles.filter((r) => signer || r !== 'validator');
+  const first = bootstrap && roles.includes('seed') ? 'seed' : roles.includes('rpc') ? 'rpc' : roles[0];
+  const [role, setRole] = useState(first);
   const next = (r: string) => { let i = 0; while (net.nodes.some((n) => n.Name === r + i)) i++; return r + i; };
   const [name, setName] = useState(next(role));
   const [host, setHost] = useState('');
   const [storage, setStorage] = useState('');
   const [from, setFrom] = useState('');
+  const [pub, setPub] = useState(!!bootstrap);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const sources = net.nodes.filter((n) => n.Role !== 'validator' && n.Phase === 'Running');
+  const pick = (r: string) => { setRole(r); setName(next(r)); };
+  const load = async (f: string, file?: File) => {
+    const k = { ...keys };
+    if (file) k[f] = await file.text(); else delete k[f];
+    setKeys(k);
+    if (f === 'priv_validator_key.json' && file) pick('validator');
+  };
   const go = async () => {
     setBusy(true); setErr('');
-    try { await api.post(`/api/networks/${ns}/nodes`, { Name: name, Role: role, Host: host, Storage: storage, BootstrapFrom: from }); onClose(); }
-    catch (e) { setErr((e as Error).message); setBusy(false); }
+    try {
+      await api.post(`/api/networks/${ns}/nodes`, { Name: name, Role: role, Host: host, Storage: storage, BootstrapFrom: from, PublicP2P: pub, Keys: keys });
+      onClose();
+    } catch (e) { setErr((e as Error).message); setBusy(false); }
   };
   return (
-    <Dialog title="Add node" onClose={onClose} footer={<>
+    <Dialog title={bootstrap ? 'Add bootstrap node' : 'Add node'} onClose={onClose} footer={<>
       <button className="btn ghost" onClick={onClose}>Cancel</button>
       <button className="btn primary" onClick={go} disabled={busy || !name || !host}>Add node</button>
     </>}>
       <div className="grid2">
         <label className="field">Role
-          <select value={role} onChange={(e) => { setRole(e.target.value); setName(next(e.target.value)); }}>
+          <select value={role} onChange={(e) => pick(e.target.value)}>
             {roles.map((r) => <option key={r}>{r}</option>)}
           </select>
         </label>
@@ -131,7 +149,7 @@ function AddNode({ ns, net, onClose }: { ns: string; net: Network; onClose: () =
         <label className="field">Server
           <select value={host} onChange={(e) => setHost(e.target.value)}>
             <option value="">Choose a server</option>
-            {(servers.data ?? []).filter((s) => s.Ready && !s.Cordoned).map((s) => <option key={s.Name} value={s.Name}>{s.Name} ({s.Nodes?.length ?? 0} nodes)</option>)}
+            {(servers.data ?? []).filter((s) => s.Ready && !s.Cordoned).map((s) => <option key={s.Name} value={s.Name}>{s.Name} ({s.PublicIP || s.IP}, {s.Nodes?.length ?? 0} nodes)</option>)}
           </select>
         </label>
         <label className="field">Disk size<input value={storage} onChange={(e) => setStorage(e.target.value)} placeholder="chain default" />
@@ -144,7 +162,23 @@ function AddNode({ ns, net, onClose }: { ns: string; net: Network; onClose: () =
         </select>
         <span className="hint">The copied node pauses for a moment while its data is copied.</span>
       </label>
-      <p className="note">New validators beyond the genesis set join as their operator registers them on the chain; add them with the chain's own tools for now.</p>
+      {info.data?.publicP2P && (
+        <label className="check"><input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} />
+          Bootstrap node: open p2p (port 26656) on the server's public IP, for other operators' nodes</label>
+      )}
+      {!!info.data?.import.length && (
+        <details open={signer}>
+          <summary>Import keys of an existing node</summary>
+          <p className="note">To move a validator here, or keep a node's identity. Stop the old node first and keep it stopped: two copies of one validator get it slashed.</p>
+          <div className="grid2">
+            {info.data.import.map((f) => (
+              <label key={f} className="field"><code>{f}</code>
+                <input type="file" accept=".json,application/json" onChange={(e) => load(f, e.target.files?.[0])} /></label>
+            ))}
+          </div>
+        </details>
+      )}
+      {!signer && <p className="note">New validators: import the key of one registered on the chain, above.</p>}
       {err && <p className="error">{err}</p>}
     </Dialog>
   );

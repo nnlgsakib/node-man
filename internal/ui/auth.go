@@ -278,3 +278,16 @@ func (a *auth) password(w http.ResponseWriter, r *http.Request) {
 	hash, _ := bcrypt.GenerateFromPassword([]byte(in.New), bcrypt.DefaultCost)
 	reply(w, "ok", a.save(r.Context(), map[string][]byte{"password": hash, "session": []byte(randHex(32))}))
 }
+
+// recheck: the password and a current code again, for the most sensitive actions (key export).
+// Failures count towards the same lockout as logins.
+func (a *auth) recheck(r *http.Request, password, code string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	ip := clientIP(r)
+	if a.limited(ip) || bcrypt.CompareHashAndPassword(a.sec.Data["password"], []byte(password)) != nil || totpStep(string(a.sec.Data["totp"]), code) == 0 {
+		a.fail(ip)
+		return false
+	}
+	return true
+}

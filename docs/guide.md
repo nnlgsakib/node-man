@@ -159,7 +159,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.2.1 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.3.0 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -181,6 +181,8 @@ ssh root@203.0.113.1 kubectl apply -f - < deploy/ui-ingress.yaml
 ```
 
 The certificate comes within a minute of the first visit. Open `https://dashboard.example.org`.
+
+To change the address later: **Settings → Dashboard address** (new A record first).
 
 ### 4.2 Create your account
 
@@ -211,9 +213,9 @@ Save. The token stays in the cluster; the dashboard never shows it again.
 |---|---|
 | **Overview** | every server as a row with its nodes lit by state (green running, amber catching up, red down, violet stopped); CPU, memory, disk; a card per network with its height |
 | **Servers** | add, inspect (usage over the last hour, its nodes), stop new nodes on one, remove |
-| **Network** (left menu) | tabs Nodes, Explorer, Public endpoints, Software, Events, Manage |
+| **Network** (left menu) | tabs Nodes, Chain (joining, domain, exports), Explorer, Public endpoints, Software, Events, Manage |
 | **New network** (+ in the menu) | create a network |
-| **Settings** | joining new servers, your password |
+| **Settings** | dashboard address, joining new servers, your password |
 
 ---
 
@@ -293,7 +295,39 @@ gpg -c testnet-keys.yaml && shred -u testnet-keys.yaml       # keeps testnet-key
 The dashboard always makes new keys for a new network; this backup is what you need to rebuild these
 validators by hand on another cluster (README, Nodes: a Node with `keys: val0-keys`).
 
-### 6.3 Delete one
+Or in the dashboard: network → **Chain → Export → Download private keys** (section 6.3).
+
+### 6.3 Let others join (Chain tab)
+
+Network → **Chain** holds what outside operators need to run their own node of the network:
+
+| Part | What it is |
+|---|---|
+| **Joining this network** | chain ID, node software, **Download genesis** and its SHA-256 (they check it with `sha256sum genesis.json`) |
+| **Bootstrap nodes** | nodes open to the internet; their addresses (`id@ip:26656`), and a **Copy** of the list for the outsiders' `persistent_peers` |
+| **For wallets and apps** | the public RPC addresses and the explorer |
+| **Domain** | the network's own name (below) |
+| **Export** | private keys, and a copy of a node's chain data |
+
+**Bootstrap nodes.** **Add bootstrap node** makes a `seed` node with p2p (port 26656) open on its
+server's public IP, and tells the node that address. One per server. Open TCP 26656 in that
+server's firewall. Two or three, on different servers, is good. Give outsiders the copied list.
+
+**Domain.** Type a name you own (`testnet.example.org`) and **Use this domain**: the network gets
+`rpc.`, `ws.`, `comet.` and `api.` under it (HTTPS, rate limited), and the explorer moves to
+`explorer.`. The table under it shows each name's DNS: make an A record for each (or one wildcard
+`*.testnet.example.org`) pointing at the edge server's IP shown there, then **Check again** until
+all say Ready. Changing the domain later moves everything; the old names stop.
+
+**Export.**
+- **Download private keys**: asks your password and a code again, then saves
+  `<network>-keys.tar.gz` (validator homes, operator and admin keys). Encrypt it
+  (`gpg -c`) and delete the plain file. Every export is in the dashboard's log.
+- **Download chain data**: a `.tar.gz` of an RPC, full or archive node's data, to start a node
+  fast anywhere (unpack it into that node's home). The node stops while it is copied, then catches
+  up. Validators' data is never exported.
+
+### 6.4 Delete one
 
 Network → **Manage → Delete network**, type its name. Every node, key and block of it is deleted
 (back up the keys first if you may want them).
@@ -314,8 +348,16 @@ alerts. The icons on each row:
 | Delete (bin) | removes the node; tick **Also delete its chain data** to free its disk. Keys are kept |
 
 **Add node** (top right): role, name, server, disk size, and **Start from**: sync from block 1,
-or a copy of another node's data (much faster; that node pauses for the copy). New validators
-beyond the genesis set register on-chain with the chain's own tools.
+or a copy of another node's data (much faster; that node pauses for the copy). Also:
+
+- **Bootstrap node**: opens p2p on the server's public IP for outside nodes (section 6.3).
+- **Import keys of an existing node**: upload its `priv_validator_key.json` (and `node_key.json`,
+  `priv_validator_state.json`) to move a validator here, e.g. from a machine you ran by hand. The
+  role becomes validator. **Stop the old one first and never start it again**: two copies of one
+  validator double-sign and get slashed. With its `priv_validator_state.json` the node also
+  refuses to re-sign heights the old one signed.
+
+Brand-new validators register on-chain with the chain's own tools, then import their key here.
 
 ### States
 
@@ -360,7 +402,8 @@ curl -s https://rpc.testnet.example.org -H 'content-type: application/json' \
 ```
 
 A typical set: `rpc.` (EVM JSON-RPC), `ws.` (EVM WebSocket), `comet.` (CometBFT RPC), `api.`
-(REST). More RPC nodes = more capacity; a node that goes down drops out of the rotation.
+(REST). The **Chain** tab's **Domain** makes exactly this set in one step (section 6.3). More
+RPC nodes = more capacity; a node that goes down drops out of the rotation.
 
 ---
 

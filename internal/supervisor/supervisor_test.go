@@ -1,7 +1,9 @@
 package supervisor
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -87,5 +89,30 @@ func TestAuthAndSnapshot(t *testing.T) {
 	}
 	if exists(filepath.Join(dst, "data", "priv_validator_state.json")) {
 		t.Fatal("excluded file copied")
+	}
+}
+
+// An imported key replaces the init's own; the init's other files stay.
+func TestHomeKeysOverInit(t *testing.T) {
+	home := t.TempDir()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	tw.WriteHeader(&tar.Header{Name: "config/key.json", Mode: 0o600, Size: 8, Typeflag: tar.TypeReg})
+	tw.Write([]byte("imported"))
+	tw.Close()
+	gz.Close()
+	KeysFile = filepath.Join(t.TempDir(), "home.tgz")
+	if err := os.WriteFile(KeysFile, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &supervisor{cfg: Config{Home: home, Init: []string{"sh", "-c", "mkdir -p {{.Home}}/config && echo init > {{.Home}}/config/key.json && echo init > {{.Home}}/config/config.toml"}}}
+	if err := s.makeHome(); err != nil {
+		t.Fatal(err)
+	}
+	for f, want := range map[string]string{"config/key.json": "imported", "config/config.toml": "init\n"} {
+		if b, _ := os.ReadFile(filepath.Join(home, f)); string(b) != want {
+			t.Fatalf("%s: %q, want %q", f, b, want)
+		}
 	}
 }

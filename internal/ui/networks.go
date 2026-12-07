@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -43,6 +44,13 @@ type kind struct {
 			ChainID string `json:"chainId"`
 			Vars    map[string]string
 		}
+		Import    map[string]string // uploaded file name: path in the home
+		PublicP2P struct {
+			Port string
+			Args []string
+			Peer string
+		} `json:"publicP2P"`
+		Domain struct{ Endpoints []v1.Endpoint }
 	}
 }
 
@@ -291,6 +299,8 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name, Role, Host, Storage, BootstrapFrom string
 		Public                                   []string
+		PublicP2P                                bool              // a bootstrap node: p2p open on the server's public IP
+		Keys                                     map[string]string // imported key files: name (the kind's import list): content
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -319,7 +329,73 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 	if in.BootstrapFrom != "" {
 		n.Spec.Bootstrap = &v1.Bootstrap{From: in.BootstrapFrom}
 	}
-	reply(w, "ok", s.c.Create(r.Context(), n))
+	k, err := loadKind(kindOf(c))
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if in.PublicP2P {
+		pp := k.Net.PublicP2P
+		if pp.Port == "" {
+			bad(w, "this chain kind has no public p2p")
+			return
+		}
+		// one public p2p port per server (it is the server's own port)
+		var all v1.NodeList
+		s.c.List(r.Context(), &all)
+		for _, x := range all.Items {
+			if x.Spec.Host == in.Host && slices.Contains(x.Spec.Public, pp.Port) {
+				bad(w, fmt.Sprintf("%s already has a public p2p node (%s/%s): pick another server", in.Host, x.Namespace, x.Name))
+				return
+			}
+		}
+		ip := s.serverIP(r.Context(), in.Host)
+		for _, a := range pp.Args {
+			arg, err := render(a, map[string]string{"IP": ip})
+			if err != nil {
+				reply(w, nil, err)
+				return
+			}
+			n.Spec.Args = append(n.Spec.Args, arg)
+		}
+		n.Spec.Public = append(n.Spec.Public, pp.Port)
+	}
+	var keys *corev1.Secret
+	if len(in.Keys) > 0 {
+		files := map[string][]byte{}
+		for name, content := range in.Keys {
+			path, ok := k.Net.Import[name]
+			if !ok {
+				bad(w, fmt.Sprintf("unknown key file %s (expected: %s)", name, strings.Join(slices.Sorted(maps.Keys(k.Net.Import)), ", ")))
+				return
+			}
+			if !json.Valid([]byte(content)) {
+				bad(w, name+" is not valid JSON")
+				return
+			}
+			files[path] = []byte(content)
+		}
+		b, err := tgz(files)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		keys = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: in.Name + "-keys", Namespace: ns,
+			Labels: map[string]string{"node-man.io/imported": "true"}}, Data: map[string][]byte{"home.tgz": b}}
+		if err := s.c.Create(r.Context(), keys); err != nil {
+			reply(w, nil, fmt.Errorf("keys: %w", err))
+			return
+		}
+		n.Spec.Keys = keys.Name
+	}
+	if err := s.c.Create(r.Context(), n); err != nil {
+		if keys != nil {
+			s.c.Delete(context.Background(), keys)
+		}
+		reply(w, nil, err)
+		return
+	}
+	reply(w, "ok", nil)
 }
 
 // deleteNode: the Node goes (pod, service); its data volume too only with wipe=1. A keys

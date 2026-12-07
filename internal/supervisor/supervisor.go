@@ -34,7 +34,6 @@ import (
 const (
 	Port        = 9900
 	ConfigFile  = "/node-man/cfg/config.json"
-	KeysFile    = "/node-man/keys/home.tgz"
 	GenesisFile = "/node-man/genesis/genesis.json"
 	// Tokens (operator-made Secret <node>-node-man-auth): this node's control token, and the
 	// chain's snapshot token (pulls between nodes of one chain).
@@ -230,7 +229,7 @@ func (s *supervisor) command(args []string, peers string) *exec.Cmd {
 	return cmd
 }
 
-// prepare makes the home once: from the keys Secret, else with the chain's init; then the genesis;
+// prepare makes the home once: the chain's init, the keys Secret over it, then the genesis;
 // then the bootstrap snapshot, if any. Each step is marked done, so a failed bootstrap (retried
 // on the next start) does not run init again.
 func (s *supervisor) prepare() error {
@@ -254,8 +253,15 @@ func (s *supervisor) prepare() error {
 	return os.WriteFile(filepath.Join(home, initName), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
 }
 
+// makeHome: the chain's init, then the keys Secret's files over it. A keys Secret may hold a
+// whole home (genesis validators) or only some files (an imported validator's keys).
 func (s *supervisor) makeHome() error {
 	home := s.cfg.Home
+	if len(s.cfg.Init) > 0 {
+		if err := s.command(s.cfg.Init, "").Run(); err != nil {
+			return fmt.Errorf("init: %w", err)
+		}
+	}
 	if exists(KeysFile) {
 		f, err := os.Open(KeysFile)
 		if err != nil {
@@ -264,10 +270,6 @@ func (s *supervisor) makeHome() error {
 		defer f.Close()
 		if err := untgz(f, home); err != nil {
 			return err
-		}
-	} else if len(s.cfg.Init) > 0 {
-		if err := s.command(s.cfg.Init, "").Run(); err != nil {
-			return fmt.Errorf("init: %w", err)
 		}
 	}
 	if g := s.cfg.Genesis; g != nil {
@@ -702,3 +704,6 @@ func tgz(w io.Writer, home string, paths, exclude []string) error {
 	}
 	return gz.Close()
 }
+
+// KeysFile: the node's keys Secret (home.tgz). A var for tests.
+var KeysFile = "/node-man/keys/home.tgz"

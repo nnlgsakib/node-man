@@ -22,6 +22,13 @@ export const api = {
   post: async <T = any>(p: string, b: unknown = {}): Promise<T> => (await call('POST', p, b)).json(),
   put: async <T = any>(p: string, b: unknown): Promise<T> => (await call('PUT', p, b)).json(),
   del: async <T = any>(p: string): Promise<T> => (await call('DELETE', p)).json(),
+  // a file from a POST (key export): saved under name
+  download: async (p: string, b: unknown, name: string) => {
+    const url = URL.createObjectURL(await (await call('POST', p, b)).blob());
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
   // a long task: its text lines as they come; resolves with the last line
   stream: async (method: string, p: string, b: unknown, onText: (all: string) => void, signal?: AbortSignal) => {
     const r = await fetch(p, {

@@ -324,7 +324,7 @@ func (s *Server) install(ctx context.Context, out *stream, name, host, user, pas
 // Settings: how new servers join (the control plane's address and k3s join token, from
 // /var/lib/rancher/k3s/server/node-token on it). The token is write-only here.
 func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
-	reply(w, map[string]any{"serverURL": s.a.get("serverURL"), "joinToken": s.a.get("joinToken") != ""}, nil)
+	reply(w, map[string]any{"serverURL": s.a.get("serverURL"), "joinToken": s.a.get("joinToken") != "", "dashboardHost": s.dashboardHost(r.Context())}, nil)
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {

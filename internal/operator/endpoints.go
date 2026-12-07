@@ -9,6 +9,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -17,9 +18,11 @@ import (
 
 // endpoints makes each public endpoint of the chain: Service <chain>-<name> over the ready nodes
 // of its role, and an Ingress for its host with TLS (the certificate comes from the chain's
-// ingress annotations, e.g. Traefik's ACME resolver). Owned by the Chain. ponytail: an endpoint
-// removed from the Chain keeps its objects until deleted by hand or with the Chain.
+// ingress annotations, e.g. Traefik's ACME resolver). Owned by the Chain, labelled with it: an
+// endpoint removed from the Chain (or renamed by a new domain) loses its objects.
 func (r *Reconciler) endpoints(ctx context.Context, c *v1.Chain) error {
+	labels := map[string]string{"node-man.io/endpoint-of": c.Name}
+	keep := map[string]bool{}
 	for _, e := range c.Spec.Endpoints {
 		var port int32
 		for _, p := range c.Spec.Ports {
@@ -28,8 +31,10 @@ func (r *Reconciler) endpoints(ctx context.Context, c *v1.Chain) error {
 			}
 		}
 		name := c.Name + "-" + e.Name
+		keep[name] = true
 		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.Namespace}}
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+			svc.Labels = labels
 			svc.Spec.Selector = map[string]string{"node-man.io/chain": c.Name, "node-man.io/role": e.Role}
 			svc.Spec.Ports = []corev1.ServicePort{{Name: e.Port, Port: port, TargetPort: intstr.FromInt32(port)}}
 			return controllerutil.SetControllerReference(c, svc, r.Scheme())
@@ -39,6 +44,7 @@ func (r *Reconciler) endpoints(ctx context.Context, c *v1.Chain) error {
 		ing := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: c.Namespace}}
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, ing, func() error {
 			prefix := networkingv1.PathTypePrefix
+			ing.Labels = labels
 			ing.Annotations = nil
 			if in := c.Spec.Ingress; in != nil {
 				ing.Annotations = in.Annotations
@@ -54,6 +60,27 @@ func (r *Reconciler) endpoints(ctx context.Context, c *v1.Chain) error {
 			return controllerutil.SetControllerReference(c, ing, r.Scheme())
 		}); err != nil {
 			return err
+		}
+	}
+	var svcs corev1.ServiceList
+	var ings networkingv1.IngressList
+	for _, l := range []client.ObjectList{&svcs, &ings} {
+		if err := r.List(ctx, l, client.InNamespace(c.Namespace), client.MatchingLabels(labels)); err != nil {
+			return err
+		}
+	}
+	var old []client.Object
+	for i := range svcs.Items {
+		old = append(old, &svcs.Items[i])
+	}
+	for i := range ings.Items {
+		old = append(old, &ings.Items[i])
+	}
+	for _, o := range old {
+		if !keep[o.GetName()] {
+			if err := r.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
+				return err
+			}
 		}
 	}
 	return nil
