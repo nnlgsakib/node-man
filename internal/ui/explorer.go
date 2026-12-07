@@ -184,6 +184,9 @@ func (s *Server) deployExplorer(w http.ResponseWriter, r *http.Request) {
 	reply(w, v, nil)
 }
 
+// docSep splits a multi-document YAML, with any line ending (a Windows checkout has CRLF).
+var docSep = regexp.MustCompile(`(?m)^---[ \t]*\r?$`)
+
 func (s *Server) applyExplorer(ctx context.Context, ns, tmpl string, v explorerValues) error {
 	// its secrets, once
 	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "explorer", Namespace: ns}, Data: map[string][]byte{
@@ -200,7 +203,7 @@ func (s *Server) applyExplorer(ctx context.Context, ns, tmpl string, v explorerV
 		return err
 	}
 	vals, _ := json.Marshal(v)
-	for _, doc := range strings.Split(buf.String(), "\n---\n") {
+	for _, doc := range docSep.Split(buf.String(), -1) {
 		var m map[string]any
 		if err := yaml.Unmarshal([]byte(doc), &m); err != nil {
 			return err

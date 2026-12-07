@@ -4,6 +4,10 @@ Runs blockchain nodes on Kubernetes (k3s across your own servers). It knows no c
 resource describes how to run one chain's node software, and a `Node` resource is one node of it.
 Nira Chain is the first (`chains/nira`).
 
+**Setting it up and using it: [docs/guide.md](docs/guide.md)** (first server, dashboard, adding servers,
+networks, nodes, endpoints, explorer, upgrades, alerts, troubleshooting). This README is the
+reference for how it works and for the `Chain` and `Node` fields.
+
 ```
 kubectl get nodes.node-man.io
 NAME       CHAIN   ROLE        HOST   PHASE     HEIGHT   PEERS   HELD          AGE
@@ -40,23 +44,15 @@ No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 From a release (pinned image; Releases below):
 
 ```bash
-gh release download v0.1.0 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.2.1 -R nnlgsakib/node-man -p node-man.yaml
 kubectl apply -f node-man.yaml
 ```
 
 From the repo: `kubectl apply -f deploy/crds -f deploy/operator.yaml` (image `:latest`; set a version
 tag in both places it is named, the operator's image and `NODE_MAN_IMAGE`).
 
-The node-man image is private (private repo): every server pulls it with a GitHub token. On each
-server, `/etc/rancher/k3s/registries.yaml`, then `systemctl restart k3s` (or `k3s-agent`):
-
-```yaml
-configs:
-  ghcr.io:
-    auth: {username: <github user>, password: <token with read:packages>}
-```
-
-Or make the package public (GitHub: Packages, node-man, settings): nothing secret is in it.
+All images (node-man, nirad, nira-gen, the explorer) are public on GHCR: servers pull them with no
+login. The full setup, from an empty server: [docs/guide.md](docs/guide.md).
 
 ## Releases
 
@@ -65,8 +61,8 @@ Push a tag `v1.2.3` (`v1.2.3-rc.1`: a pre-release); GitHub Actions run the tests
 
 | repo | images | release assets |
 |---|---|---|
-| node-man | `ghcr.io/nnlgsakib/node-man` | `node-man.yaml` (CRDs + operator, pinned) |
-| nira-node | `ghcr.io/nnlgsakib/nirad` | `nirad` linux/amd64 + sha256 |
+| node-man | `ghcr.io/nnlgsakib/node-man` | `node-man.yaml` (CRDs + operator, dashboard, pinned) |
+| nira-node | `ghcr.io/nnlgsakib/nirad`, `nira-gen` (network generator) | `nirad` linux/amd64 + sha256 |
 | nira-explorer | `ghcr.io/nnlgsakib/nira-blockscout`, `-frontend` | |
 
 New node-man: apply the new `node-man.yaml`; the nodes roll one at a time (Rollout). New nirad:
@@ -229,6 +225,8 @@ from one address lock it for 10 minutes. Lost the authenticator: remove `passwor
 from Secret `node-man-ui`, restart the dashboard, set it up again.
 
 The frontend (React, `internal/ui/web`) is built into the binary by the Dockerfile.
+Step by step, with adding servers and every page: [docs/guide.md](docs/guide.md).
+
 ## Public endpoints and HTTPS
 
 ```yaml

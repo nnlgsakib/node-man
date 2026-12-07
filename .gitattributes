@@ -1,0 +1,2 @@
+# embedded YAML and scripts: LF everywhere (a CRLF checkout broke multi-document splitting)
+* text=auto eol=lf
