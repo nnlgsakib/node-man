@@ -178,6 +178,7 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
   const [err, setErr] = useState('');
   const [ask, setAsk] = useState(false);
   const [wipe, setWipe] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const archive = net.nodes.find((n) => n.Role === 'archive');
   useEffect(() => {
     if (ex.data && !f) setF({ Host: v.Host || '', Port: v.Port || '', Server: v.Server || archive?.Host || '', Version: v.Version || '0.1.0',
@@ -191,6 +192,7 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
   };
   const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const st = ex.data.stats ?? {};
+  const paused = !!v.Paused;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {ex.data.deployed && (
@@ -198,20 +200,28 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
           <div className="phead">
             <h2>Explorer</h2>
             <div className="row">
-              <a className="btn" href={ex.data.url} target="_blank" rel="noreferrer"><Icon name="link" />Open</a>
-              <button className="btn" onClick={() => api.post(`/api/networks/${ns}/explorer/restart`).then(ex.reload)}><Icon name="restart" />Restart</button>
+              {!paused && <a className="btn" href={ex.data.url} target="_blank" rel="noreferrer"><Icon name="link" />Open</a>}
+              {!paused && <button className="btn" onClick={() => api.post(`/api/networks/${ns}/explorer/restart`).then(ex.reload)}><Icon name="restart" />Restart</button>}
+              <button className="btn" disabled={pausing} onClick={() => { setPausing(true); api.post(`/api/networks/${ns}/explorer/pause`, { On: !paused }).then(ex.reload).catch((e) => setErr(e.message)).finally(() => setPausing(false)); }}>
+                <Icon name={paused ? 'play' : 'pause'} />{paused ? 'Resume' : 'Pause'}
+              </button>
               <button className="btn danger" onClick={() => { setWipe(false); setAsk(true); }}><Icon name="trash" />Remove</button>
             </div>
           </div>
           <div className="pbody">
-            <div className="facts">
-              <span><b>{st.blocks ?? '–'}</b> blocks indexed</span>
-              <span><b>{st.transactions ?? '–'}</b> transactions</span>
-              <span>{st.finished ? 'Caught up' : st.indexedBlocks ? `Indexing, ${Math.round(Number(st.indexedBlocks) * 100)}%` : 'Starting'}</span>
-              <a href={ex.data.url} target="_blank" rel="noreferrer" className="mono">{ex.data.url}</a>
-            </div>
+            {paused ? (
+              <p className="muted">Paused: nothing of the explorer runs and its address is offline. Its database and settings are kept; Resume carries on indexing where it stopped.</p>
+            ) : (
+              <div className="facts">
+                <span><b>{st.blocks ?? '–'}</b> blocks indexed</span>
+                <span><b>{st.transactions ?? '–'}</b> transactions</span>
+                <span>{st.finished ? 'Caught up' : st.indexedBlocks ? `Indexing, ${Math.round(Number(st.indexedBlocks) * 100)}%` : 'Starting'}</span>
+                <a href={ex.data.url} target="_blank" rel="noreferrer" className="mono">{ex.data.url}</a>
+              </div>
+            )}
             <div className="row">{(ex.data.parts ?? []).map((p: any) => (
-              <Status key={p.Name} cls={p.Ready >= p.Wanted ? 'ok' : 'warn'} text={`${p.Name.replace('explorer-', '')} ${p.Ready}/${p.Wanted}`} />))}
+              <Status key={p.Name} cls={paused ? (p.Ready ? 'warn' : 'held') : p.Ready >= p.Wanted ? 'ok' : 'warn'}
+                text={`${p.Name.replace('explorer-', '')} ${paused ? (p.Ready ? 'stopping' : 'paused') : `${p.Ready}/${p.Wanted}`}`} />))}
             </div>
           </div>
         </section>

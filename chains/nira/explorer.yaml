@@ -14,7 +14,7 @@ kind: StatefulSet
 metadata: {name: explorer-db}
 spec:
   serviceName: explorer-db
-  replicas: 1
+  replicas: {{if .Paused}}0{{else}}1{{end}}
   selector: {matchLabels: {app: explorer-db}}
   template:
     metadata: {labels: {app: explorer-db}}
@@ -47,7 +47,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: explorer-verifier}
 spec:
-  replicas: 1
+  replicas: {{if .Paused}}0{{else}}1{{end}}
   selector: {matchLabels: {app: explorer-verifier}}
   template:
     metadata: {labels: {app: explorer-verifier}}
@@ -72,7 +72,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: explorer-backend}
 spec:
-  replicas: 1
+  replicas: {{if .Paused}}0{{else}}1{{end}}
   strategy: {type: Recreate}   # one indexer at a time
   selector: {matchLabels: {app: explorer-backend}}
   template:
@@ -124,7 +124,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: explorer-frontend}
 spec:
-  replicas: 1
+  replicas: {{if .Paused}}0{{else}}1{{end}}
   selector: {matchLabels: {app: explorer-frontend}}
   template:
     metadata: {labels: {app: explorer-frontend}}

@@ -29,7 +29,7 @@ import (
 type explorerValues struct {
 	Host, Port, RPCURL, Server, Archive, Title, Version, CertResolver string
 	ChainNumber                                                       string
-	Testnet                                                           bool
+	Testnet, Paused                                                   bool // Paused: no part runs; data and settings stay
 }
 
 const (
@@ -85,6 +85,9 @@ func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
 	stats := map[string]any{}
 	hc := &http.Client{Timeout: 3 * time.Second}
 	for _, p := range []string{"stats", "main-page/indexing-status"} {
+		if v.Paused {
+			break
+		}
 		if res, err := hc.Get(fmt.Sprintf("http://explorer-backend.%s.svc:4000/api/v2/%s", ns, p)); err == nil {
 			json.NewDecoder(res.Body).Decode(&stats)
 			res.Body.Close()
@@ -186,6 +189,39 @@ func (s *Server) deployExplorer(w http.ResponseWriter, r *http.Request) {
 
 // docSep splits a multi-document YAML, with any line ending (a Windows checkout has CRLF).
 var docSep = regexp.MustCompile(`(?m)^---[ \t]*\r?$`)
+
+// pauseExplorer: {On} stops every part of the explorer, or starts them again. Its database, address and
+// settings stay; an update keeps it paused.
+func (s *Server) pauseExplorer(w http.ResponseWriter, r *http.Request) {
+	var in struct{ On bool }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ns := r.PathValue("ns")
+	var ing networkingv1.Ingress
+	if err := s.c.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: explorerName}, &ing); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	var v explorerValues
+	json.Unmarshal([]byte(ing.Annotations[valuesAnnot]), &v)
+	if v.Host == "" {
+		bad(w, "this explorer was deployed without the dashboard: save its settings here once first")
+		return
+	}
+	c, err := s.chainIn(r, ns)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	k, err := loadKind(kindOf(c))
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	v.Paused = in.On
+	reply(w, "ok", s.applyExplorer(r.Context(), ns, k.Explorer, v))
+}
 
 func (s *Server) applyExplorer(ctx context.Context, ns, tmpl string, v explorerValues) error {
 	// its secrets, once

@@ -83,6 +83,7 @@ func Run(ctx context.Context) error {
 		"GET /api/networks/{ns}/explorer":               s.explorer,
 		"PUT /api/networks/{ns}/explorer":               s.deployExplorer,
 		"POST /api/networks/{ns}/explorer/restart":      s.restartExplorer,
+		"POST /api/networks/{ns}/explorer/pause":        s.pauseExplorer,
 		"DELETE /api/networks/{ns}/explorer":            s.deleteExplorer,
 		"GET /api/kinds":                                s.kinds,
 		"GET /api/settings":                             s.settings,

@@ -381,7 +381,9 @@ Network → **Explorer**:
 | Mark it as a test network | for devnet and testnet |
 
 **Deploy explorer**. Its panel then shows blocks indexed, transactions, and indexing progress,
-with **Open**, **Restart**, **Remove** (optionally with its database; indexing starts over).
+with **Open**, **Restart**, **Pause** / **Resume** (stops every part of it and takes its address
+offline; its database and settings stay, saving settings keeps it paused, and Resume carries on
+indexing where it stopped), and **Remove** (optionally with its database; indexing starts over).
 
 ---
 
