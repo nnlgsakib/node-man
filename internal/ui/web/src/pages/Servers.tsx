@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, type Server } from '../api';
 import { Confirm, Dialog, Icon, Meter, Spark, Status, StreamLog, bytes, cores, phaseOf, usePoll } from '../ui';
 import { Rack } from './Overview';
@@ -44,6 +44,7 @@ export function Servers() {
 // AddServer: SSH in with a password or key (used once, never stored), install the cluster agent.
 function AddServer({ onClose }: { onClose: () => void }) {
   const [f, setF] = useState({ Name: '', Host: '', Port: '22', User: 'root', Password: '', Key: '', PublicIP: '' });
+  const [fw, setFw] = useState(true);
   const [useKey, setUseKey] = useState(false);
   const [log, setLog] = useState('');
   const [busy, setBusy] = useState(false);
@@ -52,7 +53,7 @@ function AddServer({ onClose }: { onClose: () => void }) {
   const go = async () => {
     setBusy(true); setErr(''); setLog('');
     try {
-      await api.stream('POST', '/api/servers', { ...f, Port: Number(f.Port) || 22, Password: useKey ? '' : f.Password, Key: useKey ? f.Key : '' }, setLog);
+      await api.stream('POST', '/api/servers', { ...f, Port: Number(f.Port) || 22, Password: useKey ? '' : f.Password, Key: useKey ? f.Key : '', Firewall: fw }, setLog);
     } catch (e) { setErr((e as Error).message); }
     setBusy(false);
   };
@@ -82,6 +83,8 @@ function AddServer({ onClose }: { onClose: () => void }) {
             <span className="hint">Not root? The user needs sudo; the same password is used for it.</span></label>}
         <label className="field">Public IP (optional)<input value={f.PublicIP} onChange={set('PublicIP')} placeholder="same as the address" />
           <span className="hint">Where other servers and the internet reach it, if not the address above</span></label>
+        <label className="check"><input type="checkbox" checked={fw} onChange={(e) => setFw(e.target.checked)} />Set up its firewall (ufw): only SSH, HTTPS, chain p2p and cluster traffic get in</label>
+        <p className="note">Untick for a machine that already runs other services with its own firewall. Time sync is always turned on: block times need correct clocks.</p>
       </>}
       {log && <StreamLog text={log} />}
       {err && <p className="error">{err}</p>}
@@ -134,6 +137,7 @@ export function ServerPage({ name }: { name: string }) {
           </table>
         ) : <div className="empty">No nodes here yet. Add one from a network's Nodes tab.</div>}
       </section>
+      <Firewall name={name} />
       {ask === 'remove' && (
         <Confirm title={`Remove ${name}`} action="Remove server" danger typed={name} onClose={() => setAsk(null)}
           onDo={async () => { await api.del(`/api/servers/${name}`); location.hash = '#/servers'; }}>
@@ -141,5 +145,50 @@ export function ServerPage({ name }: { name: string }) {
         </Confirm>
       )}
     </div>
+  );
+}
+
+interface Fw { rules: { HTTPS: boolean; P2P: boolean; SSHFrom: string; SSHPort: number }; p2p: string; locked: string[] }
+
+// Firewall: this server's public ports. Closed ones are dropped before anything else on the
+// server sees them; the cluster's own ports stay open whatever is set here.
+function Firewall({ name }: { name: string }) {
+  const [fw, setFw] = useState<Fw | null>(null);
+  const [r, setR] = useState<Fw['rules'] | null>(null);
+  const [limit, setLimit] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.get(`/api/servers/${name}/firewall`).then((x: Fw) => { setFw(x); setR(x.rules); setLimit(!!x.rules.SSHFrom); }); }, [name]);
+  if (!fw || !r) return null;
+  const save = async () => {
+    setBusy(true); setMsg('');
+    try { await api.put(`/api/servers/${name}/firewall`, { ...r, SSHFrom: limit ? r.SSHFrom : '' }); setFw({ ...fw, rules: { ...r, SSHFrom: limit ? r.SSHFrom : '' } }); setMsg('Applied on the server'); }
+    catch (e) { setMsg((e as Error).message); }
+    setBusy(false);
+  };
+  return (
+    <section className="panel">
+      <div className="phead"><h2>Firewall</h2><span className="note">Public ports of this server</span></div>
+      <div className="pbody">
+        <label className="check"><input type="checkbox" checked={r.HTTPS} onChange={(e) => setR({ ...r, HTTPS: e.target.checked })} />
+          Web, ports 80 and 443: RPC, explorers, faucets, this dashboard. Close it on servers that are not the edge, or behind Cloudflare Tunnel.</label>
+        <label className="check"><input type="checkbox" checked={r.P2P} onChange={(e) => setR({ ...r, P2P: e.target.checked })} />
+          Chain p2p, ports {fw.p2p}: bootstrap nodes and relays on this server.</label>
+        <label className="check"><input type="checkbox" checked={limit} onChange={(e) => setLimit(e.target.checked)} />
+          SSH only from one address (IPv4; SSH over IPv6 closes)</label>
+        {limit && (
+          <div className="grid2">
+            <label className="field">From<input className="mono" value={r.SSHFrom} onChange={(e) => setR({ ...r, SSHFrom: e.target.value })} placeholder="203.0.113.4 or 203.0.113.0/24" />
+              <span className="hint">Your own address. A wrong one locks you out of SSH; the dashboard can still open it again.</span></label>
+            <label className="field">SSH port<input inputMode="numeric" value={r.SSHPort} onChange={(e) => setR({ ...r, SSHPort: Number(e.target.value) || 22 })} /></label>
+          </div>)}
+        <p className="note">Always open, not changeable here: {fw.locked.join(', ')}.</p>
+        <div className="row">
+          <button className="btn primary" disabled={busy || (limit && !r.SSHFrom)} onClick={save}>Apply</button>
+          {busy && <span className="note">Applying on {name}…</span>}
+          {msg && <span className="note">{msg}</span>}
+        </div>
+      </div>
+    </section>
   );
 }

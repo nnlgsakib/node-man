@@ -1,9 +1,22 @@
-# Rate limit for public endpoints, per client IP. In the chain's namespace:
+# Limits for public endpoints, per client IP (the dashboard makes these itself). In the chain's
+# namespace:
 #   kubectl -n <ns> apply -f deploy/https/ratelimit.yaml
 # and in the Chain: ingress.annotations
 #   traefik.ingress.kubernetes.io/router.middlewares: <ns>-ratelimit@kubernetescrd
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
-metadata: {name: ratelimit}
+metadata: {name: ratelimit-rate}
 spec:
   rateLimit: {average: 20, burst: 50, period: 1s}
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: ratelimit-open}
+spec:
+  inFlightReq: {amount: 20, sourceCriterion: {ipStrategy: {depth: 0}}}   # per client IP (default: per host), WebSockets included
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata: {name: ratelimit}
+spec:
+  chain: {middlewares: [{name: ratelimit-rate}, {name: ratelimit-open}]}

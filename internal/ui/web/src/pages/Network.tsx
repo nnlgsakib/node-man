@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type Endpoint, type Network, type NodeInfo, type Server, type Upgrade } from '../api';
+import { api, type Endpoint, type Network, type NodeInfo, type Server, type Snapshot, type Upgrade } from '../api';
 import { Confirm, Dialog, Icon, Status, StreamLog, ago, phaseOf, usePoll } from '../ui';
 import { Chain } from './Chain';
 
@@ -37,6 +37,9 @@ function Nodes({ ns, net, reload }: { ns: string; net: Network; reload: () => vo
   const [adding, setAdding] = useState(false);
   const [logs, setLogs] = useState<string | null>(null);
   const [ask, setAsk] = useState<{ node: NodeInfo; what: 'hold' | 'restart' | 'delete' } | null>(null);
+  const servers = usePoll<Server[]>('/api/servers', 30000);
+  const down = (h: string) => servers.data?.some((s) => s.Name === h && !s.Ready) ?? false;
+  const [moving, setMoving] = useState<NodeInfo | null>(null);
   const [wipe, setWipe] = useState(false);
   const act = (name: string, a: string) => api.post(`/api/networks/${ns}/nodes/${name}/${a}`).then(reload);
   return (
@@ -47,16 +50,17 @@ function Nodes({ ns, net, reload }: { ns: string; net: Network; reload: () => vo
       </div>
       <div className="panel tbl">
         <table>
-          <thead><tr><th>Node</th><th>Role</th><th>Server</th><th>State</th><th className="num">Height</th><th className="num">Peers</th><th>Notes</th><th className="num">Actions</th></tr></thead>
+          <thead><tr><th>Node</th><th>Role</th><th>Server</th><th>State</th><th className="num">Height</th><th className="num">Peers</th><th className="num">Data</th><th>Notes</th><th className="num">Actions</th></tr></thead>
           <tbody>
             {net.nodes.map((n) => (
               <tr key={n.Name}>
                 <td><b>{n.Name}</b></td>
                 <td>{n.Role}</td>
-                <td><a href={`#/servers/${n.Host}`}>{n.Host}</a></td>
+                <td><a href={`#/servers/${n.Host}`}>{n.Host}</a>{down(n.Host) && <span className="tag bad">server down</span>}</td>
                 <td><Status {...phaseOf(n)} /><div className="note">{n.Held || ago(n.Since)}</div></td>
                 <td className="num">{n.Height ? Number(n.Height).toLocaleString() : '–'}</td>
                 <td className="num">{n.Peers || '–'}</td>
+                <td className="num">{n.Fields?.dataBytes ? `${(Number(n.Fields.dataBytes) / 1e9).toFixed(1)} GB` : '–'}</td>
                 <td>
                   <div className="row" style={{ gap: 6 }}>
                     {n.ValidatorStatus && <span className="tag">{n.ValidatorStatus}</span>}
@@ -66,6 +70,7 @@ function Nodes({ ns, net, reload }: { ns: string; net: Network; reload: () => vo
                   </div>
                 </td>
                 <td className="actions">
+                  {down(n.Host) && <button className="btn icon ghost" title="Move to another server" aria-label={`Move ${n.Name} to another server`} onClick={() => setMoving(n)}><Icon name="move" /></button>}
                   <button className="btn icon ghost" title="Logs" aria-label={`Logs of ${n.Name}`} onClick={() => setLogs(n.Name)}><Icon name="logs" /></button>
                   <button className="btn icon ghost" title="Restart" aria-label={`Restart ${n.Name}`} onClick={() => setAsk({ node: n, what: 'restart' })}><Icon name="restart" /></button>
                   {n.Hold
@@ -81,6 +86,7 @@ function Nodes({ ns, net, reload }: { ns: string; net: Network; reload: () => vo
         {net.nodes.length === 0 && <div className="empty">No nodes yet.</div>}
       </div>
       {adding && <AddNode ns={ns} net={net} onClose={() => { setAdding(false); reload(); }} />}
+      {moving && <MoveNode ns={ns} net={net} node={moving} servers={servers.data ?? []} onClose={() => { setMoving(null); reload(); }} />}
       {logs && <Logs ns={ns} node={logs} onClose={() => setLogs(null)} />}
       {ask?.what === 'restart' && (
         <Confirm title={`Restart ${ask.node.Name}`} action="Restart" onClose={() => setAsk(null)} onDo={() => act(ask.node.Name, 'restart')}>
@@ -109,14 +115,16 @@ function AddNode({ ns, net, bootstrap, onClose }: { ns: string; net: Network; bo
   const [keys, setKeys] = useState<Record<string, string>>({});
   const signer = 'priv_validator_key.json' in keys;
   const roles = net.roles.filter((r) => signer || r !== 'validator');
-  const first = bootstrap && roles.includes('seed') ? 'seed' : roles.includes('rpc') ? 'rpc' : roles[0];
+  const first = bootstrap && roles.includes('full') ? 'full' : roles.includes('rpc') ? 'rpc' : roles[0];
   const [role, setRole] = useState(first);
   const next = (r: string) => { let i = 0; while (net.nodes.some((n) => n.Name === r + i)) i++; return r + i; };
   const [name, setName] = useState(next(role));
   const [host, setHost] = useState('');
   const [storage, setStorage] = useState('');
+  const stored = usePoll<Snapshot | null>(`/api/networks/${ns}/snapshot`, 60000).data;
   const [from, setFrom] = useState('');
   const [pub, setPub] = useState(!!bootstrap);
+  const [via, setVia] = useState(''); // relay server: reached through its public IP
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const sources = net.nodes.filter((n) => n.Role !== 'validator' && n.Phase === 'Running');
@@ -130,7 +138,7 @@ function AddNode({ ns, net, bootstrap, onClose }: { ns: string; net: Network; bo
   const go = async () => {
     setBusy(true); setErr('');
     try {
-      await api.post(`/api/networks/${ns}/nodes`, { Name: name, Role: role, Host: host, Storage: storage, BootstrapFrom: from, PublicP2P: pub, Keys: keys });
+      await api.post(`/api/networks/${ns}/nodes`, { Name: name, Role: role, Host: host, Storage: storage, BootstrapFrom: from, PublicP2P: pub, RelayVia: pub ? via : '', Keys: keys });
       onClose();
     } catch (e) { setErr((e as Error).message); setBusy(false); }
   };
@@ -158,13 +166,24 @@ function AddNode({ ns, net, bootstrap, onClose }: { ns: string; net: Network; bo
       <label className="field">Start from
         <select value={from} onChange={(e) => setFrom(e.target.value)}>
           <option value="">Sync from the first block</option>
+          {stored?.url && <option value="stored">The stored snapshot, height {stored.height} (checksum checked)</option>}
           {sources.map((n) => <option key={n.Name} value={n.Name}>A copy of {n.Name}'s data (faster)</option>)}
         </select>
         <span className="hint">The copied node pauses for a moment while its data is copied.</span>
       </label>
       {info.data?.publicP2P && (
-        <label className="check"><input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} />
-          Bootstrap node: open p2p (port 26656) on the server's public IP, for other operators' nodes</label>
+        <>
+          <label className="check"><input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} />
+            Bootstrap node: reachable from the internet, for other operators' nodes</label>
+          {pub && (
+            <label className="field">Reachable at
+              <select value={via} onChange={(e) => setVia(e.target.value)}>
+                <option value="">The public IP of its own server (p2p port 26656)</option>
+                {(servers.data ?? []).filter((s) => s.Ready && s.Name !== host).map((s) => <option key={s.Name} value={s.Name}>A relay on {s.Name} ({s.PublicIP || s.IP}), the next free port from 26656</option>)}
+              </select>
+              <span className="hint">Relay: for a server behind NAT, or one already running a bootstrap node. Its p2p goes through a server with a public IP.</span>
+            </label>)}
+        </>
       )}
       {!!info.data?.import.length && (
         <details open={signer}>
@@ -415,5 +434,51 @@ function Manage({ ns, onGone }: { ns: string; onGone: () => void }) {
         </Confirm>
       )}
     </section>
+  );
+}
+
+// MoveNode: a node off a dead server. Its data stayed on that disk: it starts again elsewhere,
+// best from a copy of another node's data. A validator needs the old server off for good.
+function MoveNode({ ns, net, node, servers, onClose }: { ns: string; net: Network; node: NodeInfo; servers: Server[]; onClose: () => void }) {
+  const val = node.Role === 'validator';
+  const [host, setHost] = useState('');
+  const sources = net.nodes.filter((n) => n.Role !== 'validator' && n.Phase === 'Running' && n.Name !== node.Name);
+  const [from, setFrom] = useState(sources[0]?.Name ?? '');
+  const stored = usePoll<Snapshot | null>(`/api/networks/${ns}/snapshot`, 60000).data;
+  const [confirm, setConfirm] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true); setErr('');
+    try { await api.post(`/api/networks/${ns}/nodes/${node.Name}/move`, { Host: host, BootstrapFrom: from, Confirm: confirm }); onClose(); }
+    catch (e) { setErr((e as Error).message); setBusy(false); }
+  };
+  return (
+    <Dialog title={`Move ${node.Name} off ${node.Host}`} onClose={onClose} footer={<>
+      <button className="btn ghost" onClick={onClose}>Cancel</button>
+      <button className={'btn ' + (val ? 'danger' : 'primary')} onClick={go} disabled={busy || !host || (val && confirm !== node.Host)}>Move node</button>
+    </>}>
+      <p>{node.Host} is down. {node.Name}'s data stays on its disk; the node starts again on the server you pick{val ? ', with its keys' : ''}.</p>
+      <div className="grid2">
+        <label className="field">New server
+          <select value={host} onChange={(e) => setHost(e.target.value)}>
+            <option value="">Choose a server</option>
+            {servers.filter((s) => s.Ready && !s.Cordoned && s.Name !== node.Host).map((s) => <option key={s.Name} value={s.Name}>{s.Name} ({s.Nodes?.length ?? 0} nodes)</option>)}
+          </select>
+        </label>
+        <label className="field">Start from
+          <select value={from} onChange={(e) => setFrom(e.target.value)}>
+            <option value="">Sync from the first block</option>
+            {stored?.url && <option value="stored">The stored snapshot, height {stored.height} (checksum checked)</option>}
+            {sources.map((n) => <option key={n.Name} value={n.Name}>A copy of {n.Name}'s data (faster)</option>)}
+          </select>
+        </label>
+      </div>
+      {val && <>
+        <p className="error">Only if {node.Host} is powered off for good (deleted at the provider, say). If it still runs somewhere, cut off from the cluster, both copies sign and the validator is slashed.</p>
+        <label className="field">Type <code>{node.Host}</code> to confirm it is off<input value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" /></label>
+      </>}
+      {err && <p className="error">{err}</p>}
+    </Dialog>
   );
 }

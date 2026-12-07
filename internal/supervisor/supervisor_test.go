@@ -4,6 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -114,5 +117,37 @@ func TestHomeKeysOverInit(t *testing.T) {
 		if b, _ := os.ReadFile(filepath.Join(home, f)); string(b) != want {
 			t.Fatalf("%s: %q, want %q", f, b, want)
 		}
+	}
+}
+
+func TestBootstrapChecksum(t *testing.T) {
+	src := t.TempDir()
+	os.MkdirAll(filepath.Join(src, "data"), 0o755)
+	os.WriteFile(filepath.Join(src, "data", "x"), []byte("blocks"), 0o644)
+	var b bytes.Buffer
+	if err := tgz(&b, src, []string{"data"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.Bytes()) }))
+	defer srv.Close()
+	sum := sha256.Sum256(b.Bytes())
+	for _, c := range []struct {
+		sum string
+		ok  bool
+	}{{hex.EncodeToString(sum[:]), true}, {strings.Repeat("0", 64), false}, {"", true}} {
+		s := &supervisor{cfg: Config{Home: t.TempDir(), Bootstrap: srv.URL, BootstrapSHA256: c.sum}}
+		if err := s.bootstrap(); (err == nil) != c.ok {
+			t.Errorf("sha256 %q: %v", c.sum, err)
+		}
+	}
+}
+
+func TestDirSize(t *testing.T) {
+	d := t.TempDir()
+	os.MkdirAll(filepath.Join(d, "a", "b"), 0o755)
+	os.WriteFile(filepath.Join(d, "x"), make([]byte, 10), 0o644)
+	os.WriteFile(filepath.Join(d, "a", "b", "y"), make([]byte, 32), 0o644)
+	if n := dirSize(d); n != 42 {
+		t.Fatalf("dirSize = %d, want 42", n)
 	}
 }

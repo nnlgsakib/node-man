@@ -1,7 +1,7 @@
 # Nira explorer (Blockscout fork, github.com/nnlgsakib/nira-explorer): Postgres, the contract
 # verifier, backend and frontend, reading an archive node, on one HTTPS host. A template: the
-# dashboard fills it (Explorer, Deploy). Values: .Host .Port (public HTTPS port, empty: 443)
-# .RPCURL .Server .Archive .Title .ChainNumber .Testnet .Version .CertResolver
+# dashboard fills it (Explorer, Deploy). Values: .Host .Port (public port, empty: the default)
+# .RPCURL .Server .Archive .Title .ChainNumber .Testnet .Version .CertResolver .Plain (plain HTTP)
 apiVersion: v1
 kind: Service
 metadata: {name: explorer-db}
@@ -138,13 +138,13 @@ spec:
             {{- if .Port}}
             - {name: NEXT_PUBLIC_API_PORT, value: "{{.Port}}"}
             {{- end}}
-            - {name: NEXT_PUBLIC_API_PROTOCOL, value: https}
-            - {name: NEXT_PUBLIC_API_WEBSOCKET_PROTOCOL, value: wss}
+            - {name: NEXT_PUBLIC_API_PROTOCOL, value: {{if .Plain}}http{{else}}https{{end}}}
+            - {name: NEXT_PUBLIC_API_WEBSOCKET_PROTOCOL, value: {{if .Plain}}ws{{else}}wss{{end}}}
             - {name: NEXT_PUBLIC_APP_HOST, value: "{{.Host}}"}
             {{- if .Port}}
             - {name: NEXT_PUBLIC_APP_PORT, value: "{{.Port}}"}
             {{- end}}
-            - {name: NEXT_PUBLIC_APP_PROTOCOL, value: https}
+            - {name: NEXT_PUBLIC_APP_PROTOCOL, value: {{if .Plain}}http{{else}}https{{end}}}
             - {name: NEXT_PUBLIC_AD_BANNER_PROVIDER, value: none}
             - {name: NEXT_PUBLIC_AD_TEXT_PROVIDER, value: none}
             - {name: NEXT_PUBLIC_NETWORK_NAME, value: "{{.Title}}"}
@@ -166,12 +166,14 @@ kind: Ingress
 metadata:
   name: explorer
   annotations:
-    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.entrypoints: {{if .Plain}}web{{else}}websecure{{end}}
     {{- if .CertResolver}}
     traefik.ingress.kubernetes.io/router.tls.certresolver: "{{.CertResolver}}"
     {{- end}}
 spec:
+  {{- if not .Plain}}
   tls: [{hosts: ["{{.Host}}"]}]
+  {{- end}}
   rules:
     - host: "{{.Host}}"
       http:

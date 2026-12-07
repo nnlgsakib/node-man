@@ -25,8 +25,16 @@ spec:
     - {name: evm, port: 8545}
     - {name: evm-ws, port: 8546}
     - {name: metrics, port: 26660}
+  # Public endpoints reach nodes through these filters (supervisor): standard EVM calls only (no
+  # debug_, admin_, txpool_, ...), CometBFT without unsafe_ and dial_ routes; JSON-RPC batches up
+  # to 20 calls, bodies up to 1 MiB.
+  guards:
+    - {port: evm, listen: 18545, allow: [eth_, net_, web3_]}
+    - {port: evm-ws, listen: 18546, allow: [eth_, net_, web3_]}
+    - {port: rpc, listen: 36657, deny: [unsafe_, dial_]}
+    - {port: rest, listen: 11317}
   readiness: {port: 26657, path: /status}
-  peers: {format: "{{.Fields.id}}@{{.Host}}:26656"}
+  peers: {format: "{{.Fields.id}}@{{.IP}}:26656"}  # .IP: the Service IP, works without cluster DNS
   files:
     - path: config/config.toml
       toml: |
@@ -55,7 +63,7 @@ spec:
       roles: [validator]
       fields: {validatorId: id, validatorStatus: status, seated: seated, signedThisEpoch: signed_this_epoch}
   # New nodes start from a running node's data (Node spec.bootstrap.from). The signing state stays.
-  snapshot: {paths: [data], exclude: [data/priv_validator_state.json], roles: [full, rpc, archive]}
+  snapshot: {paths: [data], exclude: [data/priv_validator_state.json], roles: [full, rpc, archive], every: 24h, keep: 3}  # every: to the storage of Settings
   # Upgrades (x/upgrade): a governance plan at height H halts the old software at H. Then
   #   - {name: v2, image: ghcr.io/nnlgsakib/nirad:2.0.0, mode: at-height, height: <H-1>}
   # (switch when the node reaches H-1, the last block the old software makes). A fix that does not
@@ -74,8 +82,22 @@ spec:
   #   - {name: api, host: api.example.org, role: rpc, port: rest}
   roles:
     validator: {signer: true}   # stuck: alert only, a person decides; upgraded last; no snapshots
-    full: {onStuck: restart}
-    rpc: {onStuck: restart}
+    full:      # bootstrap nodes (public p2p) are full nodes: they serve blocks and state sync to outsiders
+      onStuck: restart
+      files:
+        - path: config/app.toml
+          toml: |
+            [state-sync]
+            snapshot-interval = 1000
+            snapshot-keep-recent = 2
+    rpc:
+      onStuck: restart
+      files:   # serves state sync: outsiders' nodes start from a recent state in minutes (Chain tab)
+        - path: config/app.toml
+          toml: |
+            [state-sync]
+            snapshot-interval = 1000
+            snapshot-keep-recent = 2
     archive:
       onStuck: restart
       storage: 500Gi
@@ -85,6 +107,6 @@ spec:
             pruning = "nothing"
             [json-rpc]
             api = "eth,net,web3,txpool,nira,nirasys,debug,nirasysdebug"
-    seed:
+    seed:      # seed mode: hands out peer addresses only (outsiders' nodes cannot sync from it)
       onStuck: restart
       args: [--p2p.seed_mode=true]

@@ -1,0 +1,66 @@
+# Faucet: test coins for anyone (chainflag/eth-faucet), on its own HTTPS host. It pays from its own
+# key (Secret faucet, made once by the dashboard: send coins to its address to fund it). One payout
+# per address and per IP every .Minutes. Values: .Host .Server .Provider .Amount .Minutes .Symbol
+# .Name .CaptchaSite (the secret: Secret faucet, HCAPTCHA_SECRET) .CertResolver .Namespace .ProxyCount
+# .Plain (plain HTTP)
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: faucet}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: faucet}}
+  template:
+    metadata: {labels: {app: faucet}}
+    spec:
+      {{- if .Server}}
+      nodeSelector: {kubernetes.io/hostname: "{{.Server}}"}
+      {{- end}}
+      securityContext: {runAsNonRoot: true, runAsUser: 65534}
+      containers:
+        - name: faucet
+          image: chainflag/eth-faucet:1.2.1
+          args:
+            - -httpport=8080
+            - -proxycount={{or .ProxyCount 1}}   # proxies adding X-Forwarded-For: Traefik (and Cloudflare)
+            - -faucet.amount={{.Amount}}
+            - -faucet.minutes={{.Minutes}}
+            - -faucet.name={{.Name}}
+            - -faucet.symbol={{.Symbol}}
+            {{- if .CaptchaSite}}
+            - -hcaptcha.sitekey={{.CaptchaSite}}
+            - -hcaptcha.secret=$(HCAPTCHA_SECRET)
+            {{- end}}
+          env:
+            - {name: WEB3_PROVIDER, value: "{{.Provider}}"}
+            - {name: PRIVATE_KEY, valueFrom: {secretKeyRef: {name: faucet, key: PRIVATE_KEY}}}
+            - {name: HCAPTCHA_SECRET, valueFrom: {secretKeyRef: {name: faucet, key: HCAPTCHA_SECRET, optional: true}}}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /api/info, port: 8080}}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: faucet}
+spec:
+  selector: {app: faucet}
+  ports: [{port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: faucet
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: {{if .Plain}}web{{else}}websecure{{end}}
+    traefik.ingress.kubernetes.io/router.middlewares: "{{.Namespace}}-ratelimit@kubernetescrd"
+    {{- if .CertResolver}}
+    traefik.ingress.kubernetes.io/router.tls.certresolver: "{{.CertResolver}}"
+    {{- end}}
+spec:
+  {{- if not .Plain}}
+  tls: [{hosts: ["{{.Host}}"]}]
+  {{- end}}
+  rules:
+    - host: "{{.Host}}"
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: faucet, port: {number: 8080}}}}

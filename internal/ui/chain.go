@@ -16,12 +16,14 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +37,7 @@ import (
 
 const (
 	domainAnnot  = "node-man.io/domain"
+	leAnnot      = "node-man.io/letsencrypt"
 	certResolver = "traefik.ingress.kubernetes.io/router.tls.certresolver"
 	entryPoints  = "traefik.ingress.kubernetes.io/router.entrypoints"
 	middlewares  = "traefik.ingress.kubernetes.io/router.middlewares"
@@ -83,28 +86,26 @@ func render(tmpl string, data any) (string, error) {
 	return b.String(), err
 }
 
-func endpointURL(e v1.Endpoint) string {
-	if strings.HasSuffix(e.Port, "-ws") {
-		return "wss://" + e.Host
-	}
-	return "https://" + e.Host
-}
+type chainPeer struct{ Node, Role, Host, Peer, Via string } // Via: the relay server, if any
 
 // info: everything another operator needs to run a node of this network, and its exports.
 func (s *Server) info(w http.ResponseWriter, r *http.Request) {
+	out, _, _, err := s.chainInfo(r)
+	reply(w, out, err)
+}
+
+func (s *Server) chainInfo(r *http.Request) (map[string]any, *v1.Chain, *kind, error) {
 	ctx, ns := r.Context(), r.PathValue("ns")
 	c, err := s.chainIn(r, ns)
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, nil, nil, err
 	}
 	k, err := loadKind(kindOf(c))
 	if err != nil {
-		reply(w, nil, err)
-		return
+		return nil, nil, nil, err
 	}
 	out := map[string]any{"chainId": c.Spec.Vars["chainId"], "image": c.Spec.Image, "domain": c.Annotations[domainAnnot],
-		"publicP2P": k.Net.PublicP2P.Port != "", "import": slices.Sorted(maps.Keys(k.Net.Import))}
+		"publicP2P": k.Net.PublicP2P.Port != "", "import": slices.Sorted(maps.Keys(k.Net.Import)), "join": k.Join != ""}
 	if g, err := s.genesisOf(ctx, c); err == nil {
 		sum := sha256.Sum256(g)
 		var gj struct {
@@ -113,26 +114,29 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(g, &gj)
 		out["genesis"] = map[string]any{"sha256": hex.EncodeToString(sum[:]), "time": gj.GenesisTime, "size": len(g)}
 	}
-	type peer struct{ Node, Role, Host, Peer string }
-	peers := []peer{}
+	peers := []chainPeer{}
 	var nl v1.NodeList
 	s.c.List(ctx, &nl, client.InNamespace(ns))
 	if pp := k.Net.PublicP2P; pp.Port != "" {
 		for _, n := range nl.Items {
-			if !slices.Contains(n.Spec.Public, pp.Port) {
+			ip, port, via, ok := s.p2pAddr(ctx, c, n, pp.Port)
+			if !ok {
 				continue
 			}
 			p := ""
 			if id := n.Status.Fields["id"]; id != "" {
-				p, _ = render(pp.Peer, map[string]string{"ID": id, "IP": s.serverIP(ctx, n.Spec.Host)})
+				p, _ = render(pp.Peer, map[string]any{"ID": id, "IP": ip, "Port": port})
 			}
-			peers = append(peers, peer{n.Name, n.Spec.Role, n.Spec.Host, p})
+			peers = append(peers, chainPeer{n.Name, n.Spec.Role, n.Spec.Host, p, via})
 		}
 	}
 	out["peers"] = peers
+	if k.Net.StateSync.Role != "" {
+		out["stateSync"] = s.stateSync(ctx, c, nl.Items, k)
+	}
 	eps := []map[string]string{}
 	for _, e := range c.Spec.Endpoints {
-		eps = append(eps, map[string]string{"name": e.Name, "port": e.Port, "url": endpointURL(e)})
+		eps = append(eps, map[string]string{"name": e.Name, "port": e.Port, "url": s.endpointURL(ctx, e)})
 	}
 	out["endpoints"] = eps
 	var ing networkingv1.Ingress
@@ -142,13 +146,9 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 		if v.Host == "" && len(ing.Spec.Rules) > 0 {
 			v.Host = ing.Spec.Rules[0].Host
 		}
-		u := "https://" + v.Host
-		if v.Port != "" {
-			u += ":" + v.Port
-		}
-		out["explorer"] = u
+		out["explorer"] = appURL(v.Host, v.Port, v.Plain)
 	}
-	reply(w, out, nil)
+	return out, c, k, nil
 }
 
 func attachment(w http.ResponseWriter, kind, name string) {
@@ -279,7 +279,8 @@ func (s *Server) nodeSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 // setDomain: the network's own domain. Its endpoints (the chain kind's list) become
-// <name>.<domain> on HTTPS with the rate limit; a deployed explorer moves to explorer.<domain>.
+// <name>.<domain> (Cloudflare mode: flattened, see hostFor) with the rate limit; a deployed
+// explorer and faucet move under it too.
 func (s *Server) setDomain(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Domain      string
@@ -293,19 +294,28 @@ func (s *Server) setDomain(w http.ResponseWriter, r *http.Request) {
 		bad(w, "domain: a name like testnet.example.org")
 		return
 	}
-	ctx, ns := r.Context(), r.PathValue("ns")
-	c, err := s.chainIn(r, ns)
+	c, err := s.chainIn(r, r.PathValue("ns"))
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
-	k, err := loadKind(kindOf(c))
-	if err != nil || len(k.Net.Domain.Endpoints) == 0 {
-		bad(w, "this chain kind has no endpoints for a domain")
+	if err := s.applyDomain(r.Context(), c, d, in.LetsEncrypt); err != nil {
+		reply(w, nil, err)
 		return
 	}
+	reply(w, "ok", s.syncTunnel(r.Context()))
+}
+
+// applyDomain puts the network's public names under d, for the current public access mode.
+func (s *Server) applyDomain(ctx context.Context, c *v1.Chain, d string, letsEncrypt bool) error {
+	ns := c.Namespace
+	k, err := loadKind(kindOf(c))
+	if err != nil || len(k.Net.Domain.Endpoints) == 0 {
+		return fmt.Errorf("this chain kind has no endpoints for a domain")
+	}
+	edge := s.edge(ctx)
 	for _, e := range k.Net.Domain.Endpoints {
-		e.Host = e.Name + "." + d
+		e.Host = s.hostFor(ctx, e.Name, d)
 		if i := slices.IndexFunc(c.Spec.Endpoints, func(x v1.Endpoint) bool { return x.Name == e.Name }); i >= 0 {
 			c.Spec.Endpoints[i] = e
 		} else {
@@ -319,45 +329,51 @@ func (s *Server) setDomain(w http.ResponseWriter, r *http.Request) {
 		c.Spec.Ingress.Annotations = map[string]string{}
 	}
 	a := c.Spec.Ingress.Annotations
-	a[entryPoints] = "websecure"
+	edge.annotate(a, letsEncrypt)
 	a[middlewares] = ns + "-ratelimit@kubernetescrd"
-	resolver := ""
-	if in.LetsEncrypt {
-		resolver = "letsencrypt"
-		a[certResolver] = resolver
-	} else {
-		delete(a, certResolver)
-	}
 	if err := s.rateLimit(ctx, ns); err != nil {
-		reply(w, nil, err)
-		return
+		return err
 	}
 	if c.Annotations == nil {
 		c.Annotations = map[string]string{}
 	}
 	c.Annotations[domainAnnot] = d
+	c.Annotations[leAnnot] = strconv.FormatBool(letsEncrypt)
 	if err := s.c.Update(ctx, c); err != nil {
-		reply(w, nil, err)
-		return
+		return err
+	}
+	rpc := ""
+	for _, e := range c.Spec.Endpoints {
+		if e.Port == "evm" {
+			rpc = edge.url(e.Host, false)
+		}
 	}
 	var ing networkingv1.Ingress
 	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: explorerName}, &ing) == nil {
 		var v explorerValues
 		json.Unmarshal([]byte(ing.Annotations[valuesAnnot]), &v)
 		if v.Host != "" { // deployed by the dashboard: it knows its values
-			v.Host, v.Port, v.CertResolver = "explorer."+d, "", resolver
-			for _, e := range c.Spec.Endpoints {
-				if e.Port == "evm" {
-					v.RPCURL = "https://" + e.Host
-				}
-			}
+			v.Host, v.RPCURL = s.hostFor(ctx, "explorer", d), rpc
+			s.edgeValues(ctx, letsEncrypt, &v.Port, &v.CertResolver, &v.Plain)
 			if err := s.applyExplorer(ctx, ns, k.Explorer, v); err != nil {
-				reply(w, nil, fmt.Errorf("explorer: %w", err))
-				return
+				return fmt.Errorf("explorer: %w", err)
 			}
 		}
 	}
-	reply(w, "ok", nil)
+	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: faucetName}, &ing) == nil && k.Faucet != "" {
+		var v faucetValues
+		json.Unmarshal([]byte(ing.Annotations["node-man.io/"+faucetName]), &v)
+		if v.Host != "" {
+			v.Host = s.hostFor(ctx, "faucet", d)
+			var port string
+			s.edgeValues(ctx, letsEncrypt, &port, &v.CertResolver, &v.Plain)
+			v.ProxyCount = s.proxyCount(ctx)
+			if err := s.applyApp(ctx, ns, faucetName, k.Faucet, v); err != nil {
+				return fmt.Errorf("faucet: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 // edgeIPs: the public IPs of the servers running the HTTPS entrance (Traefik).
@@ -397,6 +413,10 @@ func (s *Server) dns(w http.ResponseWriter, r *http.Request) {
 	}
 	recs := []rec{}
 	for _, h := range slices.Compact(slices.Sorted(slices.Values(hosts))) {
+		if strings.HasSuffix(h, ".localhost") { // this machine only: browsers resolve it themselves
+			recs = append(recs, rec{h, []string{"127.0.0.1"}, true})
+			continue
+		}
 		lctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		got, _ := net.DefaultResolver.LookupHost(lctx, h)
 		cancel()
@@ -429,15 +449,159 @@ func (s *Server) setDashboardHost(w http.ResponseWriter, r *http.Request) {
 		bad(w, "address: a name like dashboard.example.org")
 		return
 	}
+	if err := s.applyDashboardHost(r.Context(), h); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	reply(w, "ok", s.syncTunnel(r.Context()))
+}
+
+// applyDashboardHost: Ingress node-man-ui on h, for the current public access mode.
+func (s *Server) applyDashboardHost(ctx context.Context, h string) error {
+	ann := map[string]string{}
+	s.edge(ctx).annotate(ann, true)
+	a := map[string]any{}
+	for k, v := range ann {
+		a[k] = v
+	}
 	backend := map[string]any{"service": map[string]any{"name": "node-man-ui", "port": map[string]any{"number": int64(80)}}}
+	spec := map[string]any{
+		"rules": []any{map[string]any{"host": h, "http": map[string]any{"paths": []any{map[string]any{"path": "/", "pathType": "Prefix", "backend": backend}}}}},
+	}
+	if !s.edge(ctx).plain() {
+		spec["tls"] = []any{map[string]any{"hosts": []any{h}}}
+	}
+	// replaced whole (an old tls block or resolver must go): delete, then apply
+	s.c.Delete(ctx, &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Name: "node-man-ui", Namespace: s.ns}})
 	u := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
-		"metadata": map[string]any{"name": "node-man-ui", "namespace": s.ns,
-			"annotations": map[string]any{entryPoints: "websecure", certResolver: "letsencrypt"}},
-		"spec": map[string]any{
-			"tls":   []any{map[string]any{"hosts": []any{h}}},
-			"rules": []any{map[string]any{"host": h, "http": map[string]any{"paths": []any{map[string]any{"path": "/", "pathType": "Prefix", "backend": backend}}}}},
-		},
+		"metadata": map[string]any{"name": "node-man-ui", "namespace": s.ns, "annotations": a},
+		"spec":     spec,
 	}}
-	reply(w, "ok", s.c.Patch(r.Context(), u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership))
+	return s.c.Patch(ctx, u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership)
+}
+
+// stateSync: CometBFT [statesync] settings for an outsider's node: a trust height one snapshot
+// interval below the newest snapshot, and its block hash, read from a running node of the role.
+func (s *Server) stateSync(ctx context.Context, c *v1.Chain, nodes []v1.Node, k *kind) map[string]any {
+	ss := k.Net.StateSync
+	var port int32
+	for _, p := range c.Spec.Ports {
+		if p.Name == ss.Port {
+			port = p.Port
+		}
+	}
+	out := map[string]any{"every": ss.Every, "role": ss.Role}
+	for _, e := range c.Spec.Endpoints {
+		if e.Port == ss.Port {
+			out["rpc"] = s.endpointURL(ctx, e)
+		}
+	}
+	get := func(base, path string, v any) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		return json.NewDecoder(res.Body).Decode(v)
+	}
+	for _, n := range nodes {
+		if n.Spec.Role != ss.Role || n.Status.Phase != "Running" {
+			continue
+		}
+		base := fmt.Sprintf("http://%s.%s.svc:%d", n.Name, n.Namespace, port)
+		var st struct {
+			Result struct {
+				SyncInfo struct {
+					Height string `json:"latest_block_height"`
+				} `json:"sync_info"`
+			}
+		}
+		if get(base, "/status", &st) != nil {
+			continue
+		}
+		var h int64
+		fmt.Sscan(st.Result.SyncInfo.Height, &h)
+		trust := h/ss.Every*ss.Every - ss.Every
+		if trust < 1 {
+			out["firstAt"] = 2 * ss.Every
+			return out
+		}
+		var b struct {
+			Result struct {
+				BlockID struct {
+					Hash string `json:"hash"`
+				} `json:"block_id"`
+			}
+		}
+		if get(base, fmt.Sprintf("/block?height=%d", trust), &b) == nil && b.Result.BlockID.Hash != "" {
+			out["trustHeight"], out["trustHash"] = trust, b.Result.BlockID.Hash
+			rpc, _ := out["rpc"].(string)
+			if rpc == "" {
+				rpc = "<a CometBFT RPC endpoint>"
+			}
+			out["config"] = fmt.Sprintf("[statesync]\nenable = true\nrpc_servers = \"%s,%s\"\ntrust_height = %d\ntrust_hash = \"%s\"\ntrust_period = \"168h0m0s\"",
+				rpc, rpc, trust, b.Result.BlockID.Hash)
+		}
+		return out
+	}
+	return out
+}
+
+// join: the chain kind's join guide (join.md) for this network, as a Markdown download. With
+// storage, the genesis goes there too, for a download link in it.
+func (s *Server) join(w http.ResponseWriter, r *http.Request) {
+	out, c, k, err := s.chainInfo(r)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if k.Join == "" {
+		bad(w, "this chain kind has no join guide")
+		return
+	}
+	ctx, ns := r.Context(), r.PathValue("ns")
+	var peers []string
+	for _, p := range out["peers"].([]chainPeer) {
+		if p.Peer != "" {
+			peers = append(peers, p.Peer)
+		}
+	}
+	var eps []map[string]string
+	for _, e := range c.Spec.Endpoints {
+		eps = append(eps, map[string]string{"Name": e.Name, "URL": s.endpointURL(ctx, e)})
+	}
+	d := map[string]any{"Network": ns, "ChainID": c.Spec.Vars["chainId"], "Image": c.Spec.Image, "Vars": c.Spec.Vars,
+		"Peers": strings.Join(peers, ","), "Endpoints": eps, "Explorer": out["explorer"],
+		"GenesisSHA256": "", "GenesisURL": "", "StateSync": "", "Snapshot": nil, "Faucet": ""}
+	var fi networkingv1.Ingress
+	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: faucetName}, &fi) == nil && len(fi.Spec.Rules) > 0 {
+		d["Faucet"] = s.edge(ctx).url(fi.Spec.Rules[0].Host, false)
+	}
+	if ss, ok := out["stateSync"].(map[string]any); ok && ss["config"] != nil {
+		d["StateSync"] = ss["config"]
+	}
+	if g, err := s.genesisOf(ctx, c); err == nil {
+		sum := sha256.Sum256(g)
+		d["GenesisSHA256"] = hex.EncodeToString(sum[:])
+		if st, _, _ := s.store(ctx); st != nil {
+			if d["GenesisURL"], err = st.Publish(ctx, ns+"/genesis.json", g, "application/json"); err != nil {
+				reply(w, nil, err)
+				return
+			}
+			if l, err := st.Latest(ctx, ns); err == nil && l != nil && l.URL != "" {
+				d["Snapshot"] = l
+			}
+		}
+	}
+	text, err := render(k.Join, d)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	attachment(w, "text/markdown; charset=utf-8", ns+"-join.md")
+	io.WriteString(w, text)
 }

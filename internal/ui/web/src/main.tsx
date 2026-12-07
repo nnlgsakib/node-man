@@ -5,7 +5,7 @@ import '@fontsource/fira-sans/500.css';
 import '@fontsource/fira-sans/600.css';
 import '@fontsource/fira-code/400.css';
 import './style.css';
-import { api, type NetSummary } from './api';
+import { api, mode, type NetSummary } from './api';
 import { Icon, usePoll } from './ui';
 import { Gate } from './pages/Gate';
 import { Overview } from './pages/Overview';
@@ -26,8 +26,8 @@ function useRoute() {
 }
 
 function App() {
-  const [state, setState] = useState<{ setup: boolean; loggedIn: boolean } | null>(null);
-  const check = useCallback(() => api.get('/api/state').then(setState).catch(() => setState({ setup: false, loggedIn: false })), []);
+  const [state, setState] = useState<{ setup: boolean; loggedIn: boolean; noLogin?: boolean } | null>(null);
+  const check = useCallback(() => api.get('/api/state').then((s) => { mode.noLogin = !!s.noLogin; setState(s); }).catch(() => setState({ setup: false, loggedIn: false })), []);
   useEffect(() => {
     check();
     const out = () => setState((s) => (s ? { ...s, loggedIn: false } : s));
@@ -36,7 +36,7 @@ function App() {
   }, [check]);
   if (!state) return null;
   if (!state.loggedIn) return <Gate setup={state.setup} onIn={check} />;
-  return <Console />;
+  return <>{state.noLogin && <div className="testmode" role="alert">Test mode: no login (NODE_MAN_UI_NO_LOGIN). Anyone who reaches this page controls every network. Never on a real server.</div>}<Console /></>;
 }
 
 function Console() {

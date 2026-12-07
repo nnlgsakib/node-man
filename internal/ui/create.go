@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -73,6 +75,10 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) {
 		bad(w, "at least one genesis validator")
 		return
 	}
+	if why := spread(in.Validators); why != "" && !testProfile(in.Profile) {
+		bad(w, why)
+		return
+	}
 	for _, h := range append(append([]string{}, in.Validators...), hostsOf(in.Extra)...) {
 		if err := s.c.Get(r.Context(), client.ObjectKey{Name: h}, &corev1.Node{}); err != nil {
 			bad(w, "no server "+h)
@@ -84,6 +90,9 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := newStream(w)
+	if why := spread(in.Validators); why != "" {
+		out.say("warning: %s (allowed on %s only)", why, in.Profile)
+	}
 	out.end(s.create(r.Context(), out, k, in.Name, in.Profile, p.Profile, in.ChainID, in.Admin, p.Vars, in.Validators, in.Extra))
 }
 
@@ -378,3 +387,22 @@ func tarHome(home string, dirs ...string) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+// spread: why this validator placement is unsafe, "" if fine. Genesis validators have equal power;
+// a server holding a third or more of them stops the chain when it goes down. So: at least 4
+// servers, at most a third of the validators (rounded down) on each.
+func spread(hosts []string) string {
+	count := map[string]int{}
+	for _, h := range hosts {
+		count[h]++
+	}
+	for _, h := range slices.Sorted(maps.Keys(count)) {
+		if count[h]*3 >= len(hosts) {
+			return fmt.Sprintf("%s would hold %d of %d validators: if it goes down, the chain stops. Use at least 4 servers, with at most a third of the validators on each", h, count[h], len(hosts))
+		}
+	}
+	return ""
+}
+
+// testProfile: networks where an unsafe validator spread is only a warning.
+func testProfile(p string) bool { return p == "devnet" }

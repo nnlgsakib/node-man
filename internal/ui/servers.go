@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -228,6 +230,7 @@ func (s *Server) addServer(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name, Host, User, Password, Key, PublicIP string
 		Port                                      int
+		Firewall                                  bool // set up ufw (fresh servers; not one with its own firewall)
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -256,10 +259,10 @@ func (s *Server) addServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := newStream(w)
-	out.end(s.install(r.Context(), out, in.Name, in.Host, in.User, in.Password, in.Key, in.PublicIP, in.Port, url, token))
+	out.end(s.install(r.Context(), out, in.Name, in.Host, in.User, in.Password, in.Key, in.PublicIP, in.Port, in.Firewall, url, token))
 }
 
-func (s *Server) install(ctx context.Context, out *stream, name, host, user, password, key, publicIP string, port int, url, token string) error {
+func (s *Server) install(ctx context.Context, out *stream, name, host, user, password, key, publicIP string, port int, firewall bool, url, token string) error {
 	var am []ssh.AuthMethod
 	if key != "" {
 		signer, err := ssh.ParsePrivateKey([]byte(key))
@@ -283,9 +286,7 @@ func (s *Server) install(ctx context.Context, out *stream, name, host, user, pas
 		return err
 	}
 	defer cl.Close()
-	script := fmt.Sprintf("set -e\ncommand -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl) || (dnf install -y curl)\n"+
-		"curl -sfL https://get.k3s.io | K3S_URL=%q K3S_TOKEN=%q sh -s - agent --node-name %q --node-external-ip %q\n",
-		url, token, name, publicIP)
+	script := installScript(url, token, name, publicIP, port, firewall)
 	cmd := "sh -c \"$(echo " + base64.StdEncoding.EncodeToString([]byte(script)) + " | base64 -d)\""
 	sess, err := cl.NewSession()
 	if err != nil {
@@ -339,4 +340,152 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	s.a.mu.Lock()
 	defer s.a.mu.Unlock()
 	reply(w, "ok", s.a.save(r.Context(), kv))
+}
+
+// installScript: what a new server runs (as root). Time sync always: consensus needs correct
+// clocks. With firewall, ufw lets in only SSH, HTTPS, chain p2p, the cluster's WireGuard, the
+// kubelet from the control plane, and pod/service traffic; forwarding stays open (it is the
+// cluster's own traffic, filtered by its network policies).
+func installScript(url, token, name, publicIP string, sshPort int, firewall bool) string {
+	cp := strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://")
+	if h, _, err := net.SplitHostPort(cp); err == nil {
+		cp = h
+	}
+	s := "set -e\n" +
+		"command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl) || (dnf install -y curl)\n" +
+		"echo 'time sync'\n" +
+		"timedatectl set-ntp true 2>/dev/null || { (apt-get install -y -qq chrony || dnf install -y chrony) && (systemctl enable --now chrony 2>/dev/null || systemctl enable --now chronyd); } || echo 'warning: could not turn on time sync'\n" +
+		fmt.Sprintf("curl -sfL https://get.k3s.io | K3S_URL=%q K3S_TOKEN=%q sh -s - agent --node-name %q --node-external-ip %q\n", url, token, name, publicIP)
+	if firewall {
+		s += "echo 'firewall (ufw)'\n" +
+			"command -v ufw >/dev/null || apt-get install -y -qq ufw\n" +
+			fmt.Sprintf("cp=$(getent ahostsv4 %q | awk 'NR==1{print $1}')\n", cp) +
+			fmt.Sprintf("ufw allow %d/tcp\n", sshPort) +
+			"ufw allow 80,443/tcp\nufw allow 26656/tcp\nufw allow 51820/udp\n" +
+			"ufw allow from \"$cp\" to any port 10250 proto tcp\n" +
+			"ufw allow from 10.42.0.0/16\nufw allow from 10.43.0.0/16\n" +
+			"ufw default allow routed\nufw --force enable\n"
+	}
+	return s
+}
+
+// serverDown: the server has not been ready for 3 minutes (or is gone).
+func (s *Server) serverDown(ctx context.Context, name string) bool {
+	var n corev1.Node
+	if err := s.c.Get(ctx, client.ObjectKey{Name: name}, &n); err != nil {
+		return true
+	}
+	for _, c := range n.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			return c.Status != corev1.ConditionTrue && time.Since(c.LastTransitionTime.Time) >= 3*time.Minute
+		}
+	}
+	return false
+}
+
+// moveNode: a node off a dead server onto another. Its data stays behind (it was on that disk):
+// the node starts again on the new server, from a copy of another node's data when given. Keys
+// Secrets go along. A validator only with Confirm = the dead server's name: if that server still
+// runs, unseen behind a network cut, two copies would sign and be slashed.
+func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Host, BootstrapFrom, Confirm string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ctx, ns, name := r.Context(), r.PathValue("ns"), r.PathValue("name")
+	var n v1.Node
+	if err := s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &n); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	c, err := s.chainIn(r, ns)
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	old := n.Spec.Host
+	switch {
+	case !s.serverDown(ctx, old):
+		bad(w, old+" is up: moving is for nodes of a dead server. To move a node off a running server, add a new one and delete this one")
+		return
+	case in.Host == old || s.serverDown(ctx, in.Host):
+		bad(w, "pick another server that is up")
+		return
+	case c.Spec.Roles[n.Spec.Role].Signer && in.Confirm != old:
+		bad(w, "a validator: confirm that "+old+" is powered off for good")
+		return
+	}
+	if c.Spec.Roles[n.Spec.Role].Signer {
+		var nl v1.NodeList
+		s.c.List(ctx, &nl, client.InNamespace(ns))
+		hosts := []string{in.Host}
+		for _, x := range nl.Items {
+			if x.Name != n.Name && c.Spec.Roles[x.Spec.Role].Signer {
+				hosts = append(hosts, x.Spec.Host)
+			}
+		}
+		var nsObj corev1.Namespace
+		s.c.Get(ctx, client.ObjectKey{Name: ns}, &nsObj)
+		if why := spread(hosts); why != "" && !testProfile(nsObj.Labels["node-man.io/network"]) {
+			bad(w, why)
+			return
+		}
+	}
+	if n.Spec.Bootstrap, err = s.bootstrapOf(ctx, ns, in.BootstrapFrom); err != nil {
+		bad(w, err.Error())
+		return
+	}
+	n.Spec.Host = in.Host
+	if err := s.c.Update(ctx, &n); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	// The pod and its volume claim are stuck with the dead server. Once the operator has put the
+	// new server in the StatefulSet's template: claim, then pod, gone (the claim waits for its pod
+	// to go); a pod made again before the claim went is removed once more, so the StatefulSet makes
+	// both new on the new server.
+	wait := func(done func() bool) bool {
+		for range 60 {
+			if done() {
+				return true
+			}
+			select {
+			case <-ctx.Done():
+				return false
+			case <-time.After(time.Second):
+			}
+		}
+		return false
+	}
+	if !wait(func() bool {
+		var sts appsv1.StatefulSet
+		return s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sts) == nil && sts.Spec.Template.Spec.NodeSelector["kubernetes.io/hostname"] == in.Host
+	}) {
+		bad(w, "the operator did not take the new server within a minute: is it running?")
+		return
+	}
+	zero := int64(0)
+	force := &client.DeleteOptions{GracePeriodSeconds: &zero}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name + "-0"}}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "data-" + name + "-0"}}
+	s.c.Get(ctx, client.ObjectKeyFromObject(pvc), pvc)
+	claim := pvc.UID
+	for _, o := range []client.Object{pvc, pod} {
+		if err := s.c.Delete(ctx, o, force); client.IgnoreNotFound(err) != nil {
+			reply(w, nil, err)
+			return
+		}
+	}
+	if !wait(func() bool { // gone, or already made again (another UID)
+		err := s.c.Get(ctx, client.ObjectKeyFromObject(pvc), pvc)
+		return apierrors.IsNotFound(err) || (err == nil && pvc.UID != claim)
+	}) {
+		bad(w, "the node's old volume claim is still there: delete it with kubectl")
+		return
+	}
+	var p corev1.Pod
+	if s.c.Get(ctx, client.ObjectKeyFromObject(pod), &p) == nil && p.Spec.NodeName == "" { // made again too early: pending on the gone claim
+		s.c.Delete(ctx, &p, force)
+	}
+	reply(w, "ok", nil)
 }

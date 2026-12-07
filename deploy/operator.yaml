@@ -35,6 +35,12 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, list, watch, create, update, patch]
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]   # servers down (watch.go)
+  - apiGroups: [k3s.cattle.io]
+    resources: [etcdsnapshotfiles]
+    verbs: [list]        # control-plane backup age
   # write-only: each node's token Secret (server-side apply). No get/list: keys Secrets stay unread.
   - apiGroups: [""]
     resources: [secrets]
@@ -58,6 +64,12 @@ metadata: {name: node-man-key, namespace: node-man}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: node-man-key}
 subjects: [{kind: ServiceAccount, name: node-man, namespace: node-man}]
 ---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: node-man-validator}
+value: 1000000   # above other pods: under pressure the server evicts them first
+description: node-man validator pods
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: node-man, namespace: node-man}
@@ -75,7 +87,9 @@ spec:
           env:
             - {name: NODE_MAN_IMAGE, value: ghcr.io/nnlgsakib/node-man:latest}
             - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
-          # alerts (optional): Secret node-man-alerts with NODE_MAN_ALERT_URL and NODE_MAN_ALERT_BODY
-          envFrom: [{secretRef: {name: node-man-alerts, optional: true}}]
+          # alerts (optional): Secret node-man-alerts with NODE_MAN_ALERT_URL, NODE_MAN_ALERT_BODY,
+          # NODE_MAN_HEARTBEAT_URL; storage (optional): Secret node-man-storage with NODE_MAN_S3_*
+          # (Settings writes both)
+          envFrom: [{secretRef: {name: node-man-alerts, optional: true}}, {secretRef: {name: node-man-storage, optional: true}}]
           ports: [{name: metrics, containerPort: 8080}]   # Prometheus: node_man_node_*
           resources: {requests: {cpu: 50m, memory: 64Mi}}

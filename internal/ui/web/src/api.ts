@@ -17,6 +17,9 @@ async function call(method: string, path: string, body?: unknown): Promise<Respo
   return r;
 }
 
+// Set from /api/state: the dashboard runs without login (test clusters, NODE_MAN_UI_NO_LOGIN=1).
+export const mode = { noLogin: false };
+
 export const api = {
   get: async <T = any>(p: string): Promise<T> => (await call('GET', p)).json(),
   post: async <T = any>(p: string, b: unknown = {}): Promise<T> => (await call('POST', p, b)).json(),
@@ -71,6 +74,8 @@ export interface NodeInfo {
   Hold: boolean; Outdated: boolean; CatchingUp: boolean; Restarts: number;
   Alerts: string[] | null; Fields: Record<string, string> | null; Since: string | null;
 }
+// Snapshot: the newest copy of a network's data in the storage of Settings.
+export interface Snapshot { chain: string; height: string; time: string; sha256: string; size: number; key: string; url?: string }
 export interface NetEvent { Time: string; Type: string; Object: string; Reason: string; Message: string }
 export interface Network {
   summary: NetSummary; roles: string[]; nodes: NodeInfo[]; events: NetEvent[];

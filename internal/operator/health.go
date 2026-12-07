@@ -76,6 +76,9 @@ type view struct {
 	behind bool
 }
 
+// maxSkewMs: a node's clock further off than this is alerted.
+const maxSkewMs = 2000
+
 func healthOf(c *v1.Chain) (string, time.Duration, int) {
 	h := c.Spec.Health
 	if h == nil {
@@ -157,6 +160,10 @@ func alerts(c *v1.Chain, n *v1.Node, v view) []string {
 	if d, err := strconv.Atoi(s.Fields["diskUsedPercent"]); err == nil && v.disk > 0 && d >= v.disk {
 		out = append(out, fmt.Sprintf("disk over %d%% full", v.disk))
 	}
+	// consensus timestamps need correct clocks; the operator's server is the reference
+	if ms, err := strconv.ParseInt(s.Fields["clockSkewMs"], 10, 64); err == nil && (ms > maxSkewMs || ms < -maxSkewMs) {
+		out = append(out, fmt.Sprintf("clock off by more than %ds: turn on time sync (chrony) on its server", maxSkewMs/1000))
+	}
 	return out
 }
 
@@ -224,13 +231,26 @@ func (r *Reconciler) alert(ctx context.Context, n *v1.Node, state, text string) 
 		kind = "Normal"
 	}
 	r.event(n, kind, "Alert", state+": "+text)
+	r.send(ctx, fmt.Sprintf("[%s/%s] %s: %s", n.Namespace, n.Name, state, text))
+}
+
+// send: an alert text to the webhook, in the background, tried 3 times (a webhook hiccup must not
+// lose a FIRING).
+func (r *Reconciler) send(ctx context.Context, text string) {
+	log.FromContext(ctx).Info("alert", "text", text)
 	if r.Alerter == nil {
 		return
 	}
-	// ponytail: a failed send is logged, not retried; the next change sends again
-	if err := r.Alerter.Send(fmt.Sprintf("[%s/%s] %s: %s", n.Namespace, n.Name, state, text)); err != nil {
-		log.FromContext(ctx).Error(err, "alert", "node", n.Name)
-	}
+	go func() {
+		var err error
+		for i, wait := range []time.Duration{0, 5 * time.Second, 30 * time.Second} {
+			time.Sleep(wait)
+			if err = r.Alerter.Send(text); err == nil {
+				return
+			}
+			log.FromContext(ctx).Error(err, "alert", "try", i+1, "text", text)
+		}
+	}()
 }
 
 func (r *Reconciler) event(n *v1.Node, kind, reason, msg string) {

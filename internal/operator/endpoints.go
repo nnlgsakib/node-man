@@ -24,10 +24,10 @@ func (r *Reconciler) endpoints(ctx context.Context, c *v1.Chain) error {
 	labels := map[string]string{"node-man.io/endpoint-of": c.Name}
 	keep := map[string]bool{}
 	for _, e := range c.Spec.Endpoints {
-		var port int32
-		for _, p := range c.Spec.Ports {
-			if p.Name == e.Port {
-				port = p.Port
+		port, target := portNumber(c, e.Port), portNumber(c, e.Port)
+		for _, g := range c.Spec.Guards { // the public reaches nodes through the guard
+			if g.Port == e.Port {
+				target = g.Listen
 			}
 		}
 		name := c.Name + "-" + e.Name
@@ -36,7 +36,7 @@ func (r *Reconciler) endpoints(ctx context.Context, c *v1.Chain) error {
 		if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
 			svc.Labels = labels
 			svc.Spec.Selector = map[string]string{"node-man.io/chain": c.Name, "node-man.io/role": e.Role}
-			svc.Spec.Ports = []corev1.ServicePort{{Name: e.Port, Port: port, TargetPort: intstr.FromInt32(port)}}
+			svc.Spec.Ports = []corev1.ServicePort{{Name: e.Port, Port: port, TargetPort: intstr.FromInt32(target)}}
 			return controllerutil.SetControllerReference(c, svc, r.Scheme())
 		}); err != nil {
 			return err
@@ -53,6 +53,9 @@ func (r *Reconciler) endpoints(ctx context.Context, c *v1.Chain) error {
 				}
 			}
 			ing.Spec.TLS = []networkingv1.IngressTLS{{Hosts: []string{e.Host}}}
+			if ing.Annotations["traefik.ingress.kubernetes.io/router.entrypoints"] == "web" { // plain HTTP (public access: test)
+				ing.Spec.TLS = nil
+			}
 			ing.Spec.Rules = []networkingv1.IngressRule{{Host: e.Host, IngressRuleValue: networkingv1.IngressRuleValue{
 				HTTP: &networkingv1.HTTPIngressRuleValue{Paths: []networkingv1.HTTPIngressPath{{Path: "/", PathType: &prefix,
 					Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: name,
@@ -129,4 +132,23 @@ func dropGauges(namespace, node string) {
 	for _, g := range nodeGauges {
 		g.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "node": node})
 	}
+}
+
+// guardPorts: the chain's guard ports (named <port>-g), on every node.
+func guardPorts(c *v1.Chain) []v1.Port {
+	var out []v1.Port
+	for _, g := range c.Spec.Guards {
+		out = append(out, v1.Port{Name: g.Port + "-g", Port: g.Listen})
+	}
+	return out
+}
+
+// portNumber: the number of the chain's port named name, 0 if none.
+func portNumber(c *v1.Chain, name string) int32 {
+	for _, p := range c.Spec.Ports {
+		if p.Name == name {
+			return p.Port
+		}
+	}
+	return 0
 }

@@ -71,4 +71,10 @@ func TestAlerts(t *testing.T) {
 	if got := alerts(c, &d, view{now: now, stuckAfter: 2 * time.Minute}); len(got) != 1 || got[0] != "down: node unreachable" {
 		t.Fatalf("unreachable node: %v", got)
 	}
+	for ms, n := range map[string]int{"1500": 0, "-2500": 1, "3000": 1} {
+		h.Status.Fields = map[string]string{"clockSkewMs": ms}
+		if got := alerts(c, &h, view{now: now, stuckAfter: 2 * time.Minute}); len(got) != n {
+			t.Fatalf("skew %s ms: %v", ms, got)
+		}
+	}
 }

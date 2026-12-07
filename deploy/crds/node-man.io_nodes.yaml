@@ -84,6 +84,10 @@ spec:
                   from:
                     description: A node of the same chain serving snapshots.
                     type: string
+                  sha256:
+                    description: 'The URL''s SHA-256 (hex): a download that differs
+                      is refused.'
+                    type: string
                   url:
                     description: Or a .tar.gz of the snapshot paths.
                     type: string

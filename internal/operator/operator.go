@@ -147,6 +147,9 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 		Start:         slices.Concat(c.Spec.Start, role.Args, n.Spec.Args),
 		Files:         slices.Concat(c.Spec.Files, role.Files),
 		HoldExitCodes: c.Spec.HoldExitCodes, Peers: c.Spec.Peers}
+	for _, g := range c.Spec.Guards {
+		cfg.Guards = append(cfg.Guards, supervisor.GuardConfig{Guard: g, Target: portNumber(c, g.Port)})
+	}
 	if sn := c.Spec.Snapshot; sn != nil && slices.Contains(sn.Roles, n.Spec.Role) && !role.Signer {
 		cfg.Snapshot = sn
 	}
@@ -154,7 +157,7 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 		if b.From != "" {
 			cfg.Bootstrap, cfg.BootstrapAuth = fmt.Sprintf("http://%s.%s.svc:%d/snapshot", b.From, n.Namespace, supervisor.Port), true
 		} else {
-			cfg.Bootstrap = b.URL
+			cfg.Bootstrap, cfg.BootstrapSHA256 = b.URL, b.SHA256
 		}
 	}
 	if err := r.applyAuth(ctx, n); err != nil {
@@ -173,7 +176,7 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 	}
 
 	labels := map[string]string{"node-man.io/node": n.Name, "node-man.io/chain": c.Name, "node-man.io/role": n.Spec.Role}
-	ports := append(slices.Clone(c.Spec.Ports), v1.Port{Name: "node-man", Port: supervisor.Port})
+	ports := slices.Concat(c.Spec.Ports, guardPorts(c), []v1.Port{{Name: "node-man", Port: supervisor.Port}})
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: n.Name, Namespace: n.Namespace}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
 		svc.Labels = labels
@@ -271,8 +274,14 @@ func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, port
 	if n.Spec.Host != "" {
 		spec.NodeSelector = map[string]string{"kubernetes.io/hostname": n.Spec.Host}
 	}
+	if c.Spec.Roles[n.Spec.Role].Signer { // a busy server evicts other pods before a validator
+		spec.PriorityClassName = ValidatorPriority
+	}
 	return corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: spec}
 }
+
+// ValidatorPriority: the PriorityClass (deploy/operator.yaml) of validator pods.
+const ValidatorPriority = "node-man-validator"
 
 // peers rebuilds the chain's peer list (ConfigMap <chain>-peers) from its nodes' identities.
 func (r *Reconciler) peers(ctx context.Context, c *v1.Chain, nodes []v1.Node) (string, error) {
@@ -288,8 +297,15 @@ func (r *Reconciler) peers(ctx context.Context, c *v1.Chain, nodes []v1.Node) (s
 		if n.Spec.Chain != c.Name || n.Status.Fields["id"] == "" {
 			continue
 		}
+		// .IP: the node's Service IP. Unlike its name it needs no cluster DNS, so peers still
+		// reconnect while the control plane (and CoreDNS with it) is down.
+		ip := n.Name
+		var svc corev1.Service
+		if r.Get(ctx, client.ObjectKey{Namespace: n.Namespace, Name: n.Name}, &svc) == nil && svc.Spec.ClusterIP != "" && svc.Spec.ClusterIP != "None" {
+			ip = svc.Spec.ClusterIP
+		}
 		var b strings.Builder
-		if err := t.Execute(&b, map[string]any{"Name": n.Name, "Host": n.Name, "Fields": n.Status.Fields}); err != nil {
+		if err := t.Execute(&b, map[string]any{"Name": n.Name, "Host": n.Name, "IP": ip, "Fields": n.Status.Fields}); err != nil {
 			return "", err
 		}
 		lines = append(lines, n.Name+"\t"+b.String())
@@ -309,7 +325,8 @@ func (r *Reconciler) peers(ctx context.Context, c *v1.Chain, nodes []v1.Node) (s
 func (r *Reconciler) observe(ctx context.Context, n *v1.Node, c *v1.Chain, peers string) {
 	lg := log.FromContext(ctx)
 	var st supervisor.State
-	if err := r.state(n, &st); err != nil {
+	skew, err := r.state(n, &st)
+	if err != nil {
 		n.Status.Phase = "Pending"
 		return
 	}
@@ -343,6 +360,12 @@ func (r *Reconciler) observe(ctx context.Context, n *v1.Node, c *v1.Chain, peers
 	}
 	n.Status.Held, n.Status.Restarts, n.Status.LastExit = st.Held, st.Restarts, st.LastExit
 	fields := map[string]string{"diskUsedPercent": fmt.Sprint(st.DiskUsedPercent)}
+	if st.DataBytes > 0 {
+		fields["dataBytes"] = fmt.Sprint(st.DataBytes)
+	}
+	if st.Time != 0 {
+		fields["clockSkewMs"] = fmt.Sprint(skew)
+	}
 	if st.Identity != "" {
 		fields["id"] = st.Identity
 	}
@@ -459,16 +482,22 @@ func (r *Reconciler) post(ctx context.Context, n *v1.Node, path, body string) {
 	resp.Body.Close()
 }
 
-func (r *Reconciler) state(n *v1.Node, st *supervisor.State) error {
+// state reads the supervisor's state, and how far its clock is from ours (ms; 0 if it does not say).
+func (r *Reconciler) state(n *v1.Node, st *supervisor.State) (int64, error) {
+	t0 := time.Now()
 	resp, err := r.supervisorDo(n, http.MethodGet, "/state", "")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("state: %s", resp.Status)
+		return 0, fmt.Errorf("state: %s", resp.Status)
 	}
-	return json.NewDecoder(resp.Body).Decode(st)
+	if err := json.NewDecoder(resp.Body).Decode(st); err != nil || st.Time == 0 {
+		return 0, err
+	}
+	mid := t0.Add(time.Since(t0) / 2) // its clock was read about halfway through the request
+	return st.Time - mid.UnixMilli(), nil
 }
 
 func stringsReader(s string) *strings.Reader { return strings.NewReader(s) }

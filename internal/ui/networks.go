@@ -34,6 +34,8 @@ type kind struct {
 	Name     string
 	Chain    v1.Chain
 	Explorer string // template, empty: none
+	Join     string // join guide template (join.md), empty: none
+	Faucet   string // faucet template (faucet.yaml), empty: none
 	Net      struct {
 		Generator struct {
 			Image, Out, Admin, Genesis string
@@ -50,7 +52,13 @@ type kind struct {
 			Args []string
 			Peer string
 		} `json:"publicP2P"`
-		Domain struct{ Endpoints []v1.Endpoint }
+		Domain       struct{ Endpoints []v1.Endpoint }
+		PrivateRoles []string `json:"privateRoles"`
+		Symbol       string   `json:"symbol"`
+		StateSync    struct {
+			Role, Port string
+			Every      int64
+		} `json:"stateSync"`
 	}
 }
 
@@ -67,6 +75,12 @@ func loadKind(name string) (*kind, error) {
 		if err := yaml.Unmarshal(b, &k.Net); err != nil {
 			return nil, err
 		}
+	}
+	if b, err := fs.ReadFile(chains.FS, name+"/faucet.yaml"); err == nil {
+		k.Faucet = string(b)
+	}
+	if b, err := fs.ReadFile(chains.FS, name+"/join.md"); err == nil {
+		k.Join = string(b)
 	}
 	if b, err := fs.ReadFile(chains.FS, name+"/explorer.yaml"); err == nil {
 		k.Explorer = string(b)
@@ -269,6 +283,17 @@ func (s *Server) updateChain(w http.ResponseWriter, r *http.Request) {
 		c.Spec.Upgrades = *in.Upgrades
 	}
 	if in.Endpoints != nil {
+		k, err := loadKind(kindOf(c))
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		for _, e := range *in.Endpoints {
+			if slices.Contains(k.Net.PrivateRoles, e.Role) {
+				bad(w, fmt.Sprintf("%s: %s nodes run private APIs (debug, traces); serve public endpoints from another role", e.Name, e.Role))
+				return
+			}
+		}
 		c.Spec.Endpoints = *in.Endpoints
 	}
 	if in.Ingress != nil {
@@ -285,14 +310,30 @@ func (s *Server) updateChain(w http.ResponseWriter, r *http.Request) {
 	reply(w, "ok", s.c.Update(r.Context(), c))
 }
 
-// rateLimit: Traefik's rate limit for the network's endpoints (deploy/https/ratelimit.yaml).
+// rateLimit: Middleware <ns>-ratelimit for public endpoints, a chain of two per client IP: 20
+// requests a second (bursts of 50), and at most 20 at once (open WebSockets count).
 func (s *Server) rateLimit(ctx context.Context, ns string) error {
-	u := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
-		"metadata": map[string]any{"name": "ratelimit", "namespace": ns},
-		"spec":     map[string]any{"rateLimit": map[string]any{"average": int64(20), "burst": int64(50), "period": "1s"}},
-	}}
-	return s.c.Patch(ctx, u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership)
+	// the client: the connection's address; behind Cloudflare the header its edge sets (Traefik is not reachable
+	// around it there, so the header cannot be faked)
+	src := map[string]any{"ipStrategy": map[string]any{"depth": int64(0)}}
+	if s.edge(ctx).Mode == "cloudflare" {
+		src = map[string]any{"requestHeaderName": "Cf-Connecting-Ip"}
+	}
+	mw := func(name string, spec map[string]any) error {
+		u := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+			"metadata": map[string]any{"name": name, "namespace": ns}, "spec": spec,
+		}}
+		return s.c.Patch(ctx, u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership)
+	}
+	if err := mw("ratelimit-rate", map[string]any{"rateLimit": map[string]any{"average": int64(20), "burst": int64(50), "period": "1s", "sourceCriterion": src}}); err != nil {
+		return err
+	}
+	if err := mw("ratelimit-open", map[string]any{"inFlightReq": map[string]any{"amount": int64(20), "sourceCriterion": src}}); err != nil {
+		return err
+	}
+	return mw("ratelimit", map[string]any{"chain": map[string]any{"middlewares": []any{
+		map[string]any{"name": "ratelimit-rate"}, map[string]any{"name": "ratelimit-open"}}}})
 }
 
 func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
@@ -300,6 +341,7 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 		Name, Role, Host, Storage, BootstrapFrom string
 		Public                                   []string
 		PublicP2P                                bool              // a bootstrap node: p2p open on the server's public IP
+		RelayVia                                 string            // PublicP2P through this server's public IP instead (a relay)
 		Keys                                     map[string]string // imported key files: name (the kind's import list): content
 	}
 	if !readJSON(w, r, &in) {
@@ -324,41 +366,82 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 		bad(w, "no server "+in.Host)
 		return
 	}
+	if c.Spec.Roles[in.Role].Signer {
+		var nl v1.NodeList
+		if err := s.c.List(r.Context(), &nl, client.InNamespace(ns)); err != nil {
+			reply(w, nil, err)
+			return
+		}
+		hosts := []string{in.Host}
+		for _, x := range nl.Items {
+			if c.Spec.Roles[x.Spec.Role].Signer {
+				hosts = append(hosts, x.Spec.Host)
+			}
+		}
+		var nsObj corev1.Namespace
+		s.c.Get(r.Context(), client.ObjectKey{Name: ns}, &nsObj)
+		if why := spread(hosts); why != "" && !testProfile(nsObj.Labels["node-man.io/network"]) {
+			bad(w, why)
+			return
+		}
+	}
 	n := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: in.Name, Namespace: ns},
 		Spec: v1.NodeSpec{Chain: c.Name, Role: in.Role, Host: in.Host, Storage: in.Storage, Public: in.Public}}
-	if in.BootstrapFrom != "" {
-		n.Spec.Bootstrap = &v1.Bootstrap{From: in.BootstrapFrom}
+	if n.Spec.Bootstrap, err = s.bootstrapOf(r.Context(), ns, in.BootstrapFrom); err != nil {
+		bad(w, err.Error())
+		return
 	}
 	k, err := loadKind(kindOf(c))
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
+	var relayTo int32 // the node's p2p port, for its relay
 	if in.PublicP2P {
 		pp := k.Net.PublicP2P
-		if pp.Port == "" {
+		i := slices.IndexFunc(c.Spec.Ports, func(p v1.Port) bool { return p.Name == pp.Port })
+		if pp.Port == "" || i < 0 {
 			bad(w, "this chain kind has no public p2p")
 			return
 		}
-		// one public p2p port per server (it is the server's own port)
-		var all v1.NodeList
-		s.c.List(r.Context(), &all)
-		for _, x := range all.Items {
-			if x.Spec.Host == in.Host && slices.Contains(x.Spec.Public, pp.Port) {
-				bad(w, fmt.Sprintf("%s already has a public p2p node (%s/%s): pick another server", in.Host, x.Namespace, x.Name))
+		port := c.Spec.Ports[i].Port
+		edge := in.Host
+		if in.RelayVia != "" {
+			var x corev1.Node
+			if err := s.c.Get(r.Context(), client.ObjectKey{Name: in.RelayVia}, &x); err != nil {
+				bad(w, "no server "+in.RelayVia)
 				return
 			}
+			edge = in.RelayVia
 		}
-		ip := s.serverIP(r.Context(), in.Host)
+		used, err := s.p2pPortsOn(r.Context(), edge, pp.Port, port)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		hostPort := port
+		if in.RelayVia == "" {
+			if who := used[port]; who != "" {
+				bad(w, fmt.Sprintf("%s already has a public p2p node (%s) on port %d: pick another server, or relay through one", edge, who, port))
+				return
+			}
+			n.Spec.Public = append(n.Spec.Public, pp.Port)
+		} else {
+			for used[hostPort] != "" {
+				hostPort++
+			}
+			n.Annotations = map[string]string{relayAnnot: fmt.Sprintf("%s:%d", edge, hostPort)}
+			relayTo = port
+		}
+		ip := s.serverIP(r.Context(), edge)
 		for _, a := range pp.Args {
-			arg, err := render(a, map[string]string{"IP": ip})
+			arg, err := render(a, map[string]any{"IP": ip, "Port": hostPort})
 			if err != nil {
 				reply(w, nil, err)
 				return
 			}
 			n.Spec.Args = append(n.Spec.Args, arg)
 		}
-		n.Spec.Public = append(n.Spec.Public, pp.Port)
 	}
 	var keys *corev1.Secret
 	if len(in.Keys) > 0 {
@@ -393,6 +476,10 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 			s.c.Delete(context.Background(), keys)
 		}
 		reply(w, nil, err)
+		return
+	}
+	if in.RelayVia != "" {
+		reply(w, "ok", s.applyRelay(r.Context(), n, relayTo))
 		return
 	}
 	reply(w, "ok", nil)

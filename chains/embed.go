@@ -4,5 +4,5 @@ package chains
 
 import "embed"
 
-//go:embed */*.yaml
+//go:embed */*.yaml */*.md
 var FS embed.FS

@@ -9,11 +9,14 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -22,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"text/template"
 	"time"
@@ -64,6 +68,15 @@ type Config struct {
 	// URL of the snapshot a new home starts from; BootstrapAuth: send the snapshot token.
 	Bootstrap     string `json:"bootstrap,omitempty"`
 	BootstrapAuth bool   `json:"bootstrapAuth,omitempty"`
+	// The bootstrap download's SHA-256 (hex), checked when set.
+	BootstrapSHA256 string `json:"bootstrapSHA256,omitempty"`
+	// Filters in front of public ports; Target: the port number it guards.
+	Guards []GuardConfig `json:"guards,omitempty"`
+}
+
+type GuardConfig struct {
+	v1.Guard `json:",inline"`
+	Target   int32 `json:"target"`
 }
 
 // State is the supervisor's answer to GET /state.
@@ -75,10 +88,15 @@ type State struct {
 	Identity string `json:"identity,omitempty"`
 	// Percent of the home volume in use.
 	DiskUsedPercent int `json:"diskUsedPercent"`
+	// Bytes in the node's home (its volume may share a disk with others).
+	DataBytes int64 `json:"dataBytes,omitempty"`
+	// Its clock (Unix ms), for the operator to check skew.
+	Time int64 `json:"time"`
 }
 
 type supervisor struct {
 	cfg      Config
+	data     atomic.Int64 // bytes in the home, measured every 10 minutes
 	mu       sync.Mutex
 	child    *os.Process
 	restarts int32
@@ -114,6 +132,17 @@ func Run(ctx context.Context) (int, error) {
 	snapshot, _ := readToken(SnapshotTokenFile)
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", Port), Handler: s.api(control, snapshot)}
 	go func() { log.Println(srv.ListenAndServe()) }()
+	go func() {
+		for {
+			s.data.Store(dirSize(s.cfg.Home))
+			time.Sleep(10 * time.Minute)
+		}
+	}()
+	for _, g := range s.cfg.Guards {
+		go func() {
+			log.Println("guard", g.Port, http.ListenAndServe(fmt.Sprintf(":%d", g.Listen), guard(g.Guard, g.Target)))
+		}()
+	}
 	defer srv.Close()
 	return s.loop(ctx), nil
 }
@@ -313,8 +342,16 @@ func (s *supervisor) bootstrap() error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s", resp.Status)
 	}
-	if err := untgz(resp.Body, s.cfg.Home); err != nil {
+	h := sha256.New()
+	body := io.TeeReader(resp.Body, h)
+	if err := untgz(body, s.cfg.Home); err != nil {
 		return err
+	}
+	if _, err := io.Copy(io.Discard, body); err != nil { // the rest after the archive, for the hash
+		return err
+	}
+	if want, got := s.cfg.BootstrapSHA256, hex.EncodeToString(h.Sum(nil)); want != "" && !strings.EqualFold(want, got) {
+		return fmt.Errorf("checksum: got %s, want %s", got, want)
 	}
 	log.Printf("node-man: bootstrap: done")
 	return nil
@@ -523,6 +560,20 @@ func (s *supervisor) signal() {
 
 const killAfter = 30 * time.Second
 
+// dirSize: bytes in the files under dir.
+func dirSize(dir string) int64 {
+	var n int64
+	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if i, err := d.Info(); err == nil {
+				n += i.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}
+
 // diskUsed: percent of the volume holding dir in use.
 func diskUsed(dir string) int {
 	var st syscall.Statfs_t
@@ -548,7 +599,7 @@ func (s *supervisor) api(control, snapshot string) http.Handler {
 	}
 	m.HandleFunc("GET /state", auth(control, func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
-		st := State{Running: s.child != nil, Held: s.held(), Restarts: s.restarts, LastExit: s.lastExit, Identity: s.identity, DiskUsedPercent: diskUsed(s.cfg.Home)}
+		st := State{Running: s.child != nil, Held: s.held(), Restarts: s.restarts, LastExit: s.lastExit, Identity: s.identity, DiskUsedPercent: diskUsed(s.cfg.Home), DataBytes: s.data.Load(), Time: time.Now().UnixMilli()}
 		s.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(st)
 	}))

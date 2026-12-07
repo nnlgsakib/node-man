@@ -21,12 +21,13 @@ import:
   node_key.json: config/node_key.json                       # its p2p identity
   priv_validator_state.json: data/priv_validator_state.json # last signed height: guards double-signing
 # A bootstrap node: reachable from the internet so other operators' nodes can peer with it. The
-# port opens on its server's public IP; args tell the node that address (templated: .IP); peer is
-# how others write it (templated: .ID .IP).
+# port opens on its server's public IP, or on another server's through a relay (a server without a
+# public IP); args tell the node that address (templated: .IP .Port); peer is
+# how others write it (templated: .ID .IP .Port).
 publicP2P:
   port: p2p
-  args: ["--p2p.external-address={{.IP}}:26656"]
-  peer: "{{.ID}}@{{.IP}}:26656"
+  args: ["--p2p.external-address={{.IP}}:{{.Port}}"]
+  peer: "{{.ID}}@{{.IP}}:{{.Port}}"
 # A network's own domain: these endpoints under it (rpc.<domain>, ...), the explorer at
 # explorer.<domain>.
 domain:
@@ -35,3 +36,11 @@ domain:
     - {name: ws, role: rpc, port: evm-ws}
     - {name: comet, role: rpc, port: rpc}
     - {name: api, role: rpc, port: rest}
+# State sync for outsiders' nodes: snapshots from nodes of this role (their app.toml takes one
+# every `every` blocks), checked through their CometBFT RPC port.
+stateSync: {role: rpc, port: rpc, every: 1000}
+# Roles never behind a public endpoint: archive nodes run debug APIs (traces cost a lot), and the
+# guards do not look inside WebSocket messages.
+privateRoles: [archive]
+# The coin, as wallets and the faucet show it.
+symbol: NIRA

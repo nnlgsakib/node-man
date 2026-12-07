@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -74,7 +75,7 @@ func (r *Reconciler) applyPolicy(ctx context.Context, n *v1.Node, c *v1.Chain, l
 	np := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: n.Name, Namespace: n.Namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, np, func() error {
 		var open []networkingv1.NetworkPolicyPort
-		for _, p := range c.Spec.Ports {
+		for _, p := range slices.Concat(c.Spec.Ports, guardPorts(c)) {
 			port := intstr.FromInt32(p.Port)
 			open = append(open, networkingv1.NetworkPolicyPort{Port: &port})
 		}

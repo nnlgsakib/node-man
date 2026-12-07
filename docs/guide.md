@@ -115,32 +115,72 @@ server). A provider firewall (Hetzner, AWS security groups, ...) needs them too.
 
 ### 3.2 Install the cluster
 
+First make a Cloudflare R2 bucket (dashboard → R2 → Create bucket, e.g. `nira-backups`) and an
+API token for it (R2 → Manage API tokens → Object Read & Write, that bucket). Note the account
+ID, the access key ID and the secret.
+
+The server's settings go in a file, so the R2 secret is not on a command line:
+
 ```bash
-ssh root@203.0.113.1 'curl -sfL https://get.k3s.io | sh -s - server \
-  --node-name vps1 \
-  --node-external-ip 203.0.113.1 \
-  --tls-san 203.0.113.1 \
-  --flannel-backend wireguard-native \
-  --flannel-external-ip'
+ssh root@203.0.113.1 'mkdir -p /etc/rancher/k3s && umask 077 && cat > /etc/rancher/k3s/config.yaml' <<'EOF'
+node-name: vps1
+node-external-ip: 203.0.113.1
+tls-san: [203.0.113.1, cp.example.org]
+flannel-backend: wireguard-native
+flannel-external-ip: true
+cluster-init: true
+secrets-encryption: true
+etcd-snapshot-schedule-cron: "0 */6 * * *"
+etcd-snapshot-retention: 28
+etcd-s3: true
+etcd-s3-endpoint: <account id>.r2.cloudflarestorage.com
+etcd-s3-region: auto
+etcd-s3-bucket: nira-backups
+etcd-s3-folder: etcd
+etcd-s3-access-key: <access key id>
+etcd-s3-secret-key: <secret>
+EOF
+ssh root@203.0.113.1 'curl -sfL https://get.k3s.io | sh -s - server'
 ```
 
-| Flag | Why |
+| Setting | Why |
 |---|---|
-| `--node-name vps1` | the server's name in the dashboard |
-| `--node-external-ip`, `--tls-san` | the public IP: other servers join and reach it there |
-| `--flannel-backend wireguard-native`, `--flannel-external-ip` | traffic between servers goes encrypted over their public IPs (works across providers and behind NAT) |
+| `node-name` | the server's name in the dashboard |
+| `node-external-ip`, `tls-san` | the public IP: other servers join and reach it there. `cp.example.org` (an A record to it) lets you move the control plane to a new IP later |
+| `flannel-backend: wireguard-native`, `flannel-external-ip` | traffic between servers goes encrypted over their public IPs (works across providers and behind NAT) |
+| `cluster-init` | the cluster's state in etcd, which can be snapshotted and restored |
+| `secrets-encryption` | Secrets (all keys) encrypted on disk |
+| `etcd-snapshot-*`, `etcd-s3*` | a snapshot every 6 hours, 28 kept (a week), each copied to R2 |
+
+**Save the server token now**, with the R2 details, in your password manager: a backup cannot be
+restored without it.
+
+```bash
+ssh root@203.0.113.1 cat /var/lib/rancher/k3s/server/token
+```
 
 Check (about a minute):
 
 ```bash
 ssh root@203.0.113.1 kubectl get nodes
-# NAME   STATUS   ROLES           AGE   VERSION
-# vps1   Ready    control-plane   40s   v1.37.3+k3s1
+# NAME   STATUS   ROLES                       AGE   VERSION
+# vps1   Ready    control-plane,etcd,master   40s   v1.37.3+k3s1
+ssh root@203.0.113.1 k3s etcd-snapshot save   # a first backup now; then: k3s etcd-snapshot ls
 ```
 
 From here, `ssh root@203.0.113.1 kubectl ...` runs kubectl on the cluster. To run it on your PC
 instead: copy `/etc/rancher/k3s/k3s.yaml` from the server to `~/.kube/config` and replace
 `127.0.0.1` in it with the public IP. That file is full admin access: keep it private.
+
+**A cluster installed before (without these settings):** add the `cluster-init`, `etcd-*` and
+`secrets-encryption` lines to its `/etc/rancher/k3s/config.yaml`, then
+
+```bash
+systemctl restart k3s                  # moves the cluster's state into etcd
+k3s secrets-encrypt status             # Encryption Status: Enabled
+k3s secrets-encrypt rotate-keys          # re-encrypts the Secrets already stored
+k3s etcd-snapshot save
+```
 
 ### 3.3 HTTPS (Let's Encrypt)
 
@@ -159,7 +199,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.3.0 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.4.0 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -196,6 +236,11 @@ To change the address later: **Settings → Dashboard address** (new A record fi
 From now on you log in with the password plus the current code. Sessions last 12 hours; 5 wrong
 logins from one address lock that address out for 10 minutes. There is one account: yours.
 
+On a throwaway test cluster you can turn login off: env `NODE_MAN_UI_NO_LOGIN=1` on the
+dashboard (`kubectl -n node-man set env deploy/node-man-ui NODE_MAN_UI_NO_LOGIN=1`). No password,
+no code, key exports without re-check, and a red strip on every page. Never on a cluster reachable
+from the internet: anyone who opens the page controls every network and can take every key.
+
 ### 4.3 Let servers join
 
 **Settings → Joining new servers**:
@@ -223,8 +268,9 @@ Save. The token stays in the cluster; the dashboard never shows it again.
 
 ### 5.1 Prepare the new server
 
-A fresh VPS: open the ports of section 2 (3.1 shows ufw), and make sure the first server can
-reach its SSH port. Nothing else: the dashboard installs what it needs.
+A fresh VPS: open the ports of section 2 in the provider's firewall, and make sure the first
+server can reach its SSH port. Nothing else: the dashboard installs what it needs, turns on time
+sync, and (ticked by default) sets up ufw on it.
 
 ### 5.2 Add it
 
@@ -237,13 +283,15 @@ reach its SSH port. Nothing else: the dashboard installs what it needs.
 | SSH user, port | `root` and `22`, or a sudo user |
 | Password, or SSH key | used for this once and **not stored**. A non-root user needs sudo; the same password is used for it |
 | Public IP (optional) | only if the address above is not its public IP (a private network address, say) |
+| Set up its firewall | ufw lets in only SSH, HTTPS, chain p2p (26656), WireGuard (51820/udp), the kubelet from the control plane, and cluster traffic. Untick on a machine with other services and its own firewall |
 
 **Connect and install**. The log shows each step live: the SSH login (with the server's host key
 fingerprint), the k3s agent download and install, then `waiting for vps2 to join`,
 `vps2 is ready`, `done` (1–3 minutes). The server then appears in Overview and Servers.
 
 What happened on the server: k3s's agent was installed as the systemd service `k3s-agent`,
-joined with the join token, using its public IP for the encrypted network. To undo it there:
+joined with the join token, using its public IP for the encrypted network. Time sync (timedatectl or
+chrony) is on: block times need correct clocks; a clock off by more than 2 s is alerted. To undo it there:
 `/usr/local/bin/k3s-agent-uninstall.sh`.
 
 ### 5.3 Manage servers
@@ -256,6 +304,20 @@ joined with the join token, using its public IP for the encrypted network. To un
 
 A server that goes offline shows **Not ready**; its nodes show **down: node unreachable** and
 come back by themselves when it does.
+
+**Firewall.** Server page → **Firewall**: its public ports, open or closed, applied on the server
+at once (a short privileged task on it) and kept over reboots (`node-man-firewall.service`):
+
+| Toggle | Ports |
+|---|---|
+| Web | 80, 443: close on servers that are not the edge, and everywhere behind Cloudflare Tunnel |
+| Chain p2p | 26656–26755: bootstrap nodes and relays on this server |
+| SSH only from one address | 22 (or your port) from one IPv4 address or range; over IPv6 closed |
+
+Closed ports are dropped before anything else on the server sees them (the raw table, on the
+public interface), so ports Kubernetes forwards close too; ufw's rules would not. The cluster's own
+ports (WireGuard 51820/udp, kubelet 10250, the API 6443, pod and service networks) are never
+touched. A wrong SSH address locks you out of SSH only: open it again here.
 
 ---
 
@@ -303,15 +365,21 @@ Network → **Chain** holds what outside operators need to run their own node of
 
 | Part | What it is |
 |---|---|
-| **Joining this network** | chain ID, node software, **Download genesis** and its SHA-256 (they check it with `sha256sum genesis.json`) |
+| **Joining this network** | chain ID, node software, **Download genesis** and its SHA-256 (they check it with `sha256sum genesis.json`); the newest stored data snapshot (below); ready-made state sync settings; **Download join guide**: all of it as step-by-step Markdown (with storage set up, the genesis is put there for a download link) |
 | **Bootstrap nodes** | nodes open to the internet; their addresses (`id@ip:26656`), and a **Copy** of the list for the outsiders' `persistent_peers` |
 | **For wallets and apps** | the public RPC addresses and the explorer |
+| **Faucet** | a page where anyone gets test coins (below) |
 | **Domain** | the network's own name (below) |
 | **Export** | private keys, and a copy of a node's chain data |
 
-**Bootstrap nodes.** **Add bootstrap node** makes a `seed` node with p2p (port 26656) open on its
-server's public IP, and tells the node that address. One per server. Open TCP 26656 in that
-server's firewall. Two or three, on different servers, is good. Give outsiders the copied list.
+**Bootstrap nodes.** **Add bootstrap node** makes a `full` node with p2p (port 26656) open on its
+server's public IP, and tells the node that address. Outsiders' nodes sync blocks and state-sync
+snapshots from it (a `seed` node would only hand out addresses, and the ones it knows are
+private to the cluster). One per server on its own IP. A server without a public IP (home, behind NAT), or one that
+already has one: **Reachable at → A relay on** a server with a public IP: a small relay there
+takes the next free port from 26656 and forwards to the node (wherever it runs, moves included);
+the address shown is that server's IP and port. Open the port in that server's firewall. Two or
+three, on different servers, is good. Give outsiders the copied list.
 
 **Domain.** Type a name you own (`testnet.example.org`) and **Use this domain**: the network gets
 `rpc.`, `ws.`, `comet.` and `api.` under it (HTTPS, rate limited), and the explorer moves to
@@ -326,6 +394,28 @@ all say Ready. Changing the domain later moves everything; the old names stop.
 - **Download chain data**: a `.tar.gz` of an RPC, full or archive node's data, to start a node
   fast anywhere (unpack it into that node's home). The node stops while it is copied, then catches
   up. Validators' data is never exported.
+
+**Snapshot storage** (Settings). A copy of the chain data goes off the servers every day (the
+chain's `snapshot.every`), 3 kept, each with a SHA-256. New nodes can **Start from** the stored
+snapshot (the checksum is checked), and the Chain tab links it for outsiders. Make a second R2
+bucket for it (e.g. `nira-snapshots`, not the backups bucket: control-plane backups hold every
+key and must stay private), turn on its public access (R2 → the bucket → Settings → Public access:
+a custom domain, or the r2.dev URL), and an API token with Object Read & Write on it. In
+Settings → **Snapshot storage**: endpoint `<account id>.r2.cloudflarestorage.com`, bucket, the
+token's access key ID and secret, the public URL. **Save** checks the bucket with a test write.
+The first snapshot comes within 10 minutes; its node stops while it streams, then catches up. A
+failed snapshot is alerted.
+
+**State sync.** RPC and full nodes keep app snapshots every 1000 blocks. The Chain tab shows the
+`[statesync]` lines for an outsider's `config.toml` (needs a `comet.` endpoint): their node
+starts from a recent state in minutes.
+
+**Faucet.** **Set up faucet**: an address (`faucet.<domain>`, with a DNS A record to the edge
+server), coins per request (1) and the wait between requests per address and per IP (a day). It
+runs `chainflag/eth-faucet` and pays from a key of its own: send coins to the account it shows
+(from the admin account, say). Below 10 payouts left it shows red. For a public testnet add an
+hCaptcha site key and secret (free at hcaptcha.com), or scripts drain it. **Remove** keeps its key
+and coins.
 
 ### 6.4 Delete one
 
@@ -372,6 +462,18 @@ Brand-new validators register on-chain with the chain's own tools, then import t
 | stuck: height not moving | behind the others and not moving; RPC, full and archive nodes are restarted automatically, validators only alert |
 | waiting to restart | a new version is queued; the rollout restarts it when its turn comes |
 
+### A server is down
+
+Its nodes show **server down** (and you get an alert after 3 minutes). If it comes back, they
+start again by themselves. If it is gone for good:
+
+1. Delete it at the provider (power it off for good). For a validator this matters: if it still
+   ran, cut off from the cluster, two copies would sign and the validator is slashed.
+2. Each of its nodes: the arrow icon, **Move to another server**: pick a server and **Start
+   from** a copy of another node's data. A validator asks you to type the dead server's name.
+   Its data stayed on the dead disk; the node catches up from the copy, with its keys.
+3. Servers → the dead server → **Remove**.
+
 ### The safety stop
 
 A validator stops itself with exit code 3 when it sees its own key signing elsewhere: two copies
@@ -392,7 +494,13 @@ Network → **Public endpoints**. One row per public address:
 | Port | EVM JSON-RPC, EVM WebSocket, CometBFT RPC, REST API |
 
 Tick **HTTPS certificates from Let's Encrypt** (needs the DNS name to point at the edge server)
-and **Rate limit** (20 requests a second per client, bursts of 50; over it: HTTP 429). **Save**.
+and **Rate limit** (20 requests a second per client, bursts of 50, and at most 20 open at once,
+WebSockets included; over it: HTTP 429). **Save**.
+
+Every public request goes through a filter on the node (the chain's `guards`): EVM calls `eth_`,
+`net_` and `web3_` only (no `debug_`, `admin_`, `txpool_`), CometBFT without `unsafe_` and
+`dial_`, at most 20 calls in a batch, bodies up to 1 MiB. Archive nodes never serve public
+endpoints: they run debug APIs (an endpoint on them is refused).
 
 DNS: an A record for each address → the edge server's IP. Test:
 
@@ -404,6 +512,47 @@ curl -s https://rpc.testnet.example.org -H 'content-type: application/json' \
 A typical set: `rpc.` (EVM JSON-RPC), `ws.` (EVM WebSocket), `comet.` (CometBFT RPC), `api.`
 (REST). The **Chain** tab's **Domain** makes exactly this set in one step (section 6.3). More
 RPC nodes = more capacity; a node that goes down drops out of the rotation.
+
+### 8.1 Public access: your domain, Cloudflare Tunnel or test names
+
+**Settings → Public access** says how every public name (endpoints, explorers, faucets, the
+dashboard address) reaches the cluster. Changing it makes them all again.
+
+| Mode | How | Needs |
+|---|---|---|
+| **Your domain** (the default) | DNS A records → the edge server; HTTPS with Let's Encrypt | a public IP on the edge server, ports 80 and 443 open |
+| **Cloudflare Tunnel** | `cloudflared` (two copies, on different servers) connects out to Cloudflare; Cloudflare serves HTTPS and forwards to the cluster | a domain on Cloudflare (free plan works); no public IP, no open port |
+| **Test names** | plain HTTP on a port you choose; no certificates | nothing: `<network>.localhost` works on the machine itself, `<network>.<edge-ip>.sslip.io` on your LAN |
+
+**Cloudflare Tunnel, step by step.**
+
+1. dash.cloudflare.com → My Profile → API Tokens → Create Token → Custom token, with
+   *Account · Cloudflare Tunnel · Edit*, *Zone · DNS · Edit*, *Zone · Zone · Read* (your domain).
+2. **Settings → Public access → Cloudflare Tunnel**, paste it, **Connect**. node-man makes a
+   tunnel named `node-man` (or reuses it).
+3. **Use this**. node-man starts `cloudflared`, routes every public name to Traefik, makes a
+   proxied CNAME for each name (`→ <tunnel>.cfargotunnel.com`; an A record it made earlier for
+   the edge server is replaced), and hides Traefik from the servers' own ports (80/443 closed;
+   only `cloudflared` reaches it). Every 2 minutes it checks again.
+4. Names stay one level under your Cloudflare domain, so the free certificate covers them:
+   network domain `testnet.example.org` → `rpc-testnet.example.org`,
+   `explorer-testnet.example.org`. A domain equal to the zone gives `rpc.example.org`.
+5. Put the dashboard behind **Cloudflare Access** (Zero Trust → Access → Applications → Self-hosted,
+   its address, a policy with your email). Free, and a second login in front of node-man's own.
+
+Rate limits and the faucet see the real client: the rate limit counts per `Cf-Connecting-Ip`
+(set by Cloudflare; it cannot be faked, Traefik is not reachable around the tunnel) and the faucet
+skips two proxies. A name with a DNS record node-man did not make shows as a problem under
+**Public access** (delete that record in Cloudflare). Back to **Your domain**: routes and the
+CNAMEs node-man made are removed and Traefik takes ports 80/443 again; point the A records back at
+the edge server. **Disconnect** (only outside Cloudflare mode) deletes the tunnel.
+
+p2p (bootstrap nodes) is plain TCP and does not go through Cloudflare: see **Bootstrap nodes**
+(section 6.3) for servers without a public IP.
+
+**Test names.** For a lab: **Public access → Test names**, the port your edge answers on (80, or
+the one Docker maps). A network's **Domain** box then offers `<network>.localhost` and
+`<network>.<edge-ip>.sslip.io`; URLs everywhere carry `http://` and the port.
 
 ---
 
@@ -452,19 +601,22 @@ height by itself.
 ### Alerts to Telegram or Discord
 
 Each alert is sent when it starts and when it ends: a node down, stuck, safety-stopped, a
-validator jailed, a disk over 85 %, the whole chain stalled.
+validator jailed, a disk over 85 %, a clock off by more than 2 s, the whole chain stalled, a
+server down, the control-plane backup missing or older than 12 hours. A failed send is tried
+again (3 times).
 
-```bash
-# Telegram (bot token from @BotFather; chat id of your group)
-ssh root@203.0.113.1 "kubectl -n node-man create secret generic node-man-alerts \
-  --from-literal=NODE_MAN_ALERT_URL=https://api.telegram.org/bot<token>/sendMessage \
-  --from-literal=NODE_MAN_ALERT_BODY='{\"chat_id\":\"<chat id>\",\"text\":{{json .Text}}}'"
-# or Discord (channel → Integrations → Webhooks)
-ssh root@203.0.113.1 "kubectl -n node-man create secret generic node-man-alerts \
-  --from-literal=NODE_MAN_ALERT_URL=https://discord.com/api/webhooks/<id>/<token> \
-  --from-literal=NODE_MAN_ALERT_BODY='{\"content\":{{json .Text}}}'"
-ssh root@203.0.113.1 kubectl -n node-man rollout restart deploy/node-man
-```
+**Settings → Alerts**: the webhook, the message (buttons fill in Telegram, Discord, Slack), then
+**Send a test alert**.
+- Telegram: a bot from @BotFather; webhook `https://api.telegram.org/bot<token>/sendMessage`;
+  put your group's chat id into the message.
+- Discord: channel → Integrations → Webhooks → its URL.
+
+**Heartbeat** (do this: it is the only alarm when the control plane itself dies). Make a free
+account at healthchecks.io, a project, and copy its ping URL with a slug:
+`https://hc-ping.com/<ping key>/{network}`. Each network gets its own check (create them with
+period 1 minute, grace 3 minutes, or let auto-provisioning make them), pinged every minute while
+it makes blocks. Connect the project to the same Telegram or Discord. The pings stop when the
+control plane is down or the chain halts, and healthchecks.io alerts you.
 
 ### Grafana (optional)
 
@@ -478,7 +630,7 @@ CPU, memory and disk.
 ## 12. Upgrading node-man
 
 ```bash
-gh release download v0.3.0 -R nnlgsakib/node-man -p node-man.yaml --clobber
+gh release download v0.4.0 -R nnlgsakib/node-man -p node-man.yaml --clobber
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ```
 
@@ -506,6 +658,27 @@ rollout, one at a time, without stopping the chain.
   then set the account up again with the new setup token (4.2).
 
 ---
+
+### Losing the control plane
+
+The chain keeps going while the control plane is down, if no server holds a third of the
+validators (the dashboard refuses such networks). Nodes already running stay up; no upgrades,
+alerts or dashboard until it is back. Your heartbeat check (Settings → Alerts) tells you.
+
+Restore on a new server (best with the same IP; else point `cp.example.org` at the new one):
+
+```bash
+# on the new server: the same /etc/rancher/k3s/config.yaml as the old one (section 3.2), then
+curl -sfL https://get.k3s.io | INSTALL_K3S_SKIP_START=true sh -s - server
+k3s etcd-snapshot ls                                  # lists the snapshots in R2
+k3s server --cluster-reset --cluster-reset-restore-path=<snapshot name> --token=<saved token>
+systemctl start k3s
+```
+
+Everything comes back: networks, nodes, keys, settings, your dashboard account. If the IP
+changed and the other servers joined by IP, on each of them: set the new address in
+`/etc/systemd/system/k3s-agent.service.env` (`K3S_URL`) and `systemctl restart k3s-agent`.
+Nodes that ran on the old control-plane server: move them (section 7, A server is down).
 
 ## 14. Troubleshooting
 

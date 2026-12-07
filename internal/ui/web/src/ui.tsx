@@ -15,6 +15,7 @@ const paths: Record<string, string> = {
   link: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14.9H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
   out: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+  move: 'M5 12h14M13 6l6 6-6 6',
   x: 'M6 6l12 12M18 6L6 18',
   unlock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 7.7-1.5',
   ban: 'M5.6 5.6l12.8 12.8M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z',
@@ -167,3 +168,18 @@ export const ago = (iso: string | null) => {
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
   return s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
 };
+
+// spread: why a validator placement is unsafe, '' if fine (as the server checks it): a server
+// with a third or more of the validators stops the chain when it goes down.
+export function spread(hosts: string[]): string {
+  const count: Record<string, number> = {};
+  hosts.forEach((h) => { count[h] = (count[h] ?? 0) + 1; });
+  const bad = Object.entries(count).find(([, c]) => c * 3 >= hosts.length);
+  return bad ? `${bad[0]} holds ${bad[1]} of ${hosts.length} validators: if it goes down, the chain stops. Use at least 4 servers, with at most a third of the validators on each.` : '';
+}
+
+export function Copy({ text }: { text: string }) {
+  const [done, setDone] = useState(false);
+  return <button className="btn ghost" disabled={!text} onClick={() => navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); })}>
+    {done ? 'Copied' : 'Copy'}</button>;
+}

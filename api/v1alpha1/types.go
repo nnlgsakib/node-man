@@ -69,6 +69,27 @@ type ChainSpec struct {
 	Endpoints []Endpoint `json:"endpoints,omitempty"`
 	// For the endpoints' Ingresses: class and annotations (the TLS certificate resolver, say).
 	Ingress *Ingress `json:"ingress,omitempty"`
+	// Filters in front of public ports (run by the supervisor): an endpoint on a guarded port
+	// reaches its nodes through the guard.
+	Guards []Guard `json:"guards,omitempty"`
+}
+
+// Guard: a proxy in front of one port. JSON-RPC requests (one or a batch) are checked by method;
+// other requests by URL path (CometBFT's /unsafe_flush_mempool, say). WebSocket upgrades pass
+// (their messages are not checked: serve them only from nodes without risky APIs).
+type Guard struct {
+	// The chain port it guards.
+	Port string `json:"port"`
+	// The port it listens on.
+	Listen int32 `json:"listen"`
+	// Method or path prefixes allowed; empty: all but Deny.
+	Allow []string `json:"allow,omitempty"`
+	// Method or path prefixes refused.
+	Deny []string `json:"deny,omitempty"`
+	// Most requests in one JSON-RPC batch (default 20).
+	MaxBatch int `json:"maxBatch,omitempty"`
+	// Largest request body in bytes (default 1 MiB).
+	MaxBody int64 `json:"maxBody,omitempty"`
 }
 
 type Endpoint struct {
@@ -104,6 +125,10 @@ type Snapshot struct {
 	Exclude []string `json:"exclude,omitempty"`
 	// Roles whose nodes serve snapshots (briefly stopping for it). Validators never do.
 	Roles []string `json:"roles"`
+	// How often a snapshot goes to the storage of Settings (a Go duration, e.g. 24h); empty: never.
+	Every string `json:"every,omitempty"`
+	// How many snapshots the storage keeps (default 3).
+	Keep int `json:"keep,omitempty"`
 }
 
 // Bootstrap: where a new node's data comes from, instead of syncing from the start.
@@ -112,6 +137,8 @@ type Bootstrap struct {
 	From string `json:"from,omitempty"`
 	// Or a .tar.gz of the snapshot paths.
 	URL string `json:"url,omitempty"`
+	// The URL's SHA-256 (hex): a download that differs is refused.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 type Health struct {
@@ -154,7 +181,8 @@ type HTTPGet struct {
 }
 
 type Peers struct {
-	// One peer, from its node: data .Name .Host (its Service) .Fields (its status fields; .Fields.id is the identity).
+	// One peer, from its node: data .Name .Host (its Service name) .IP (its Service IP, no DNS needed)
+	// .Fields (its status fields; .Fields.id is the identity).
 	Format string `json:"format"`
 	// Joins the peers into .Peers. Default ",".
 	Separator string `json:"separator,omitempty"`

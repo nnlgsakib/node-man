@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -30,6 +31,7 @@ type explorerValues struct {
 	Host, Port, RPCURL, Server, Archive, Title, Version, CertResolver string
 	ChainNumber                                                       string
 	Testnet, Paused                                                   bool // Paused: no part runs; data and settings stay
+	Plain                                                             bool // plain HTTP (public access: test)
 }
 
 const (
@@ -93,10 +95,7 @@ func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
 			res.Body.Close()
 		}
 	}
-	url := "https://" + v.Host
-	if v.Port != "" {
-		url += ":" + v.Port
-	}
+	url := appURL(v.Host, v.Port, v.Plain)
 	reply(w, map[string]any{"deployed": true, "values": v, "parts": parts, "url": url, "stats": map[string]any{
 		"blocks": stats["total_blocks"], "transactions": stats["total_transactions"],
 		"indexedBlocks": stats["indexed_blocks_ratio"], "finished": stats["finished_indexing_blocks"]}}, nil)
@@ -169,16 +168,21 @@ func (s *Server) deployExplorer(w http.ResponseWriter, r *http.Request) {
 	if v.RPCURL == "" {
 		for _, e := range c.Spec.Endpoints {
 			if e.Port == "evm" {
-				v.RPCURL = "https://" + e.Host
-				if v.Port != "" {
-					v.RPCURL += ":" + v.Port
-				}
+				v.RPCURL = s.endpointURL(ctx, e)
 			}
 		}
 	}
 	if v.Host == "" || v.Server == "" {
 		bad(w, "host and server are needed")
 		return
+	}
+	e := s.edge(ctx)
+	v.Plain = e.plain()
+	if e.Mode != "domain" {
+		v.CertResolver = ""
+	}
+	if e.plain() && v.Port == "" && e.Port != 0 && e.Port != 80 {
+		v.Port = strconv.Itoa(e.Port)
 	}
 	if err := s.applyExplorer(ctx, ns, k.Explorer, v); err != nil {
 		reply(w, nil, err)
@@ -230,7 +234,14 @@ func (s *Server) applyExplorer(ctx context.Context, ns, tmpl string, v explorerV
 	if err := s.c.Create(ctx, sec); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
-	t, err := template.New("explorer").Parse(tmpl)
+	return s.applyApp(ctx, ns, "explorer", tmpl, v)
+}
+
+// applyApp applies a chain kind's app template (explorer, faucet) filled with v, in namespace ns.
+// Its objects (and pods) carry label node-man.io/app=<app>; its Ingress keeps v, as JSON, in
+// annotation node-man.io/<app>.
+func (s *Server) applyApp(ctx context.Context, ns, app, tmpl string, v any) error {
+	t, err := template.New(app).Parse(tmpl)
 	if err != nil {
 		return err
 	}
@@ -253,16 +264,16 @@ func (s *Server) applyExplorer(ctx context.Context, ns, tmpl string, v explorerV
 		if l == nil {
 			l = map[string]string{}
 		}
-		l[appLabel] = "explorer"
+		l[appLabel] = app
 		u.SetLabels(l)
 		if u.GetKind() == "Ingress" {
 			a := u.GetAnnotations()
-			a[valuesAnnot] = string(vals)
+			a["node-man.io/"+app] = string(vals)
 			u.SetAnnotations(a)
 		}
 		// pods carry the label too (status, restart)
 		if tl, ok, _ := unstructured.NestedStringMap(m, "spec", "template", "metadata", "labels"); ok {
-			tl[appLabel] = "explorer"
+			tl[appLabel] = app
 			unstructured.SetNestedStringMap(m, tl, "spec", "template", "metadata", "labels")
 		}
 		if err := s.c.Patch(ctx, u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership); err != nil {

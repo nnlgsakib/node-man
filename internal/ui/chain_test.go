@@ -67,12 +67,12 @@ func TestImportTgz(t *testing.T) {
 func TestPublicP2P(t *testing.T) {
 	k, _ := loadKind("nira")
 	pp := k.Net.PublicP2P
-	arg, err := render(pp.Args[0], map[string]string{"IP": "203.0.113.7"})
+	arg, err := render(pp.Args[0], map[string]any{"IP": "203.0.113.7", "Port": 26656})
 	if err != nil || arg != "--p2p.external-address=203.0.113.7:26656" {
 		t.Fatalf("arg %q %v", arg, err)
 	}
-	peer, err := render(pp.Peer, map[string]string{"ID": "abc123", "IP": "203.0.113.7"})
-	if err != nil || peer != "abc123@203.0.113.7:26656" {
+	peer, err := render(pp.Peer, map[string]any{"ID": "abc123", "IP": "203.0.113.7", "Port": 26657})
+	if err != nil || peer != "abc123@203.0.113.7:26657" {
 		t.Fatalf("peer %q %v", peer, err)
 	}
 	if len(k.Net.Domain.Endpoints) != 4 {
@@ -117,5 +117,24 @@ func TestExportKeys(t *testing.T) {
 	}
 	if strings.Join(names, " ") != "network-keys/k val0-keys/k" {
 		t.Fatalf("exported %v", names)
+	}
+}
+
+// A server with a third or more of the validators is refused; 4 servers with one each are fine.
+func TestSpread(t *testing.T) {
+	for _, c := range []struct {
+		hosts []string
+		ok    bool
+	}{
+		{[]string{"a", "b", "c", "d"}, true},
+		{[]string{"a", "a", "b", "c"}, false},
+		{[]string{"a", "b", "c"}, false}, // 3 validators: any one down stops the chain
+		{[]string{"a", "a", "b", "c", "d", "e", "f"}, true},
+		{[]string{"a", "a", "a", "b", "c", "d", "e"}, false},
+		{[]string{"a"}, false},
+	} {
+		if got := spread(c.hosts) == ""; got != c.ok {
+			t.Errorf("%v: ok %v, want %v (%s)", c.hosts, got, c.ok, spread(c.hosts))
+		}
 	}
 }

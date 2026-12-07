@@ -24,13 +24,14 @@ import (
 
 	v1 "github.com/nnlgsakib/node-man/api/v1alpha1"
 	"github.com/nnlgsakib/node-man/internal/operator"
+	"github.com/nnlgsakib/node-man/internal/relay"
 	"github.com/nnlgsakib/node-man/internal/supervisor"
 	"github.com/nnlgsakib/node-man/internal/ui"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: node-man operator|supervise|ui|install <path>")
+		fmt.Fprintln(os.Stderr, "usage: node-man operator|supervise|ui|install <path>|relay <listen> <target>")
 		os.Exit(2)
 	}
 	var err error
@@ -51,6 +52,8 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
 		err = ui.Run(ctx)
+	case "relay": // relay LISTEN TARGET
+		err = relay.Run(os.Args[2], os.Args[3])
 	case "load-network":
 		err = ui.LoadNetwork(context.Background(), os.Args[2:])
 	default:
@@ -97,6 +100,18 @@ func runOperator() error {
 		Alerter: alerter, Events: mgr.GetEventRecorderFor("node-man"), Key: key, Namespace: ns}
 	if err := r.Setup(mgr); err != nil {
 		return err
+	}
+	// servers down, control-plane backups, heartbeat (NODE_MAN_HEARTBEAT_URL, Secret node-man-alerts)
+	if err := mgr.Add(&operator.Watcher{R: r, Reader: mgr.GetAPIReader(), Heartbeat: os.Getenv("NODE_MAN_HEARTBEAT_URL")}); err != nil {
+		return err
+	}
+	// chain snapshots to the bucket of Secret node-man-storage (Settings), on the chains' schedules
+	if st, err := operator.StoreFromEnv(); err != nil {
+		return err
+	} else if st != nil {
+		if err := mgr.Add(&operator.Snapshotter{R: r, S: st}); err != nil {
+			return err
+		}
 	}
 	return mgr.Start(ctrl.SetupSignalHandler())
 }

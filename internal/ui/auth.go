@@ -42,6 +42,7 @@ type auth struct {
 	pendingH []byte // its password hash
 	lastStep int64  // a code is good once
 	fails    map[string][]time.Time
+	open     bool // test mode (NODE_MAN_UI_NO_LOGIN=1): no login, no re-checks
 }
 
 func (a *auth) load(ctx context.Context) error {
@@ -156,6 +157,9 @@ func (a *auth) sign(s string) string {
 }
 
 func (a *auth) valid(r *http.Request) bool {
+	if a.open {
+		return true
+	}
 	c, err := r.Cookie(cookieName)
 	if err != nil || a.get("session") == "" {
 		return false
@@ -167,7 +171,7 @@ func (a *auth) valid(r *http.Request) bool {
 
 // state: what the login page shows.
 func (a *auth) state(w http.ResponseWriter, r *http.Request) {
-	reply(w, map[string]bool{"setup": a.get("password") == "", "loggedIn": a.valid(r)}, nil)
+	reply(w, map[string]bool{"setup": a.get("password") == "" && !a.open, "loggedIn": a.valid(r), "noLogin": a.open}, nil)
 }
 
 // setup step 1: the setup token and a password; answers the authenticator secret and its QR code.
@@ -282,6 +286,9 @@ func (a *auth) password(w http.ResponseWriter, r *http.Request) {
 // recheck: the password and a current code again, for the most sensitive actions (key export).
 // Failures count towards the same lockout as logins.
 func (a *auth) recheck(r *http.Request, password, code string) bool {
+	if a.open {
+		return true
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ip := clientIP(r)

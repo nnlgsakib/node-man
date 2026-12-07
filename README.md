@@ -36,6 +36,12 @@ archive0   nira    archive     vps1   Running   203      5                     2
   can use an earlier one's fields (Nira: consensus address from `/status`, then the validator by
   that address from the chain's REST API). The fields appear in the Node status, and in
   `kubectl get` and the dashboard.
+- **Public access** (dashboard, Settings): public names reach Traefik by DNS to the edge server
+  (Let's Encrypt), through a Cloudflare Tunnel (`cloudflared`, two replicas; node-man keeps the
+  tunnel's routes and proxied CNAMEs in step, Traefik off the servers' ports) or as plain-HTTP test
+  names. A bootstrap node without a public IP gets a relay (`node-man relay`, a host port on another
+  server). Per-server firewall toggles drop closed public ports in the raw table, before Kubernetes'
+  DNAT.
 
 No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 
@@ -44,7 +50,7 @@ No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 From a release (pinned image; Releases below):
 
 ```bash
-gh release download v0.3.0 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.4.0 -R nnlgsakib/node-man -p node-man.yaml
 kubectl apply -f node-man.yaml
 ```
 
@@ -82,13 +88,14 @@ an entry in the Chain's `upgrades` (Upgrades). CI (`ci.yml`) runs on pushes and 
 | `start` | runs the node; `{{.Peers}}` is the peer list |
 | `files` | TOML merged into config files before each start (templated) |
 | `ports`, `readiness` | ports (names used by Node `public`); pod readiness HTTP GET |
-| `peers` | `format` of one peer (`.Name .Host .Fields`), `separator` |
+| `peers` | `format` of one peer (`.Name .Host .IP .Fields`; `.IP` needs no cluster DNS), `separator` |
 | `probes` | `url` (`.Host .Fields`), `fields` (name: dot path), `roles` |
 | `holdExitCodes` | exit codes that hold the node |
 | `roles` | per role: extra `args`, `files`, `storage`; `onStuck`; `signer: true` for validators |
 | `upgrades` | new node software, see Upgrades |
-| `snapshot` | what a snapshot holds and which roles serve one, see Snapshots |
+| `snapshot` | what a snapshot holds, which roles serve one, `every`/`keep` for copies to the storage of Settings (S3), see Snapshots |
 | `endpoints`, `ingress` | public HTTPS endpoints, see Public endpoints and HTTPS |
+| `guards` | filters in front of public ports (`port`, `listen`, `allow`/`deny` method or path prefixes, `maxBatch`, `maxBody`): endpoints reach nodes through them |
 | `resources`, `storage` | defaults |
 
 Templates are Go `text/template`; they see `.Name .Role .Namespace .Home .Vars`.

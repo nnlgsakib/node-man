@@ -59,17 +59,23 @@ func Run(ctx context.Context) error {
 		ns = "node-man"
 	}
 	s := &Server{c: c, cs: cs, ns: ns, image: os.Getenv("NODE_MAN_IMAGE"),
-		a: &auth{c: c, ns: ns, fails: map[string][]time.Time{}}, res: &resources{hist: map[string][]sample{}}}
+		a: &auth{c: c, ns: ns, fails: map[string][]time.Time{}, open: os.Getenv("NODE_MAN_UI_NO_LOGIN") == "1"}, res: &resources{hist: map[string][]sample{}}}
 	if err := s.a.load(ctx); err != nil {
 		return err
 	}
+	if s.a.open {
+		log.Printf("WARNING: NODE_MAN_UI_NO_LOGIN=1: no login and no password checks. For test clusters only: anyone who reaches this dashboard controls every network and can export every key")
+	}
 	go s.res.run(ctx, s)
+	go s.tunnelLoop(ctx)
 
 	api := http.NewServeMux()
 	for p, h := range map[string]http.HandlerFunc{
 		"GET /api/servers":                              s.servers,
 		"POST /api/servers":                             s.addServer,
 		"POST /api/servers/{name}/cordon":               s.cordon,
+		"GET /api/servers/{name}/firewall":              s.firewall,
+		"PUT /api/servers/{name}/firewall":              s.setFirewall,
 		"DELETE /api/servers/{name}":                    s.removeServer,
 		"GET /api/networks":                             s.networks,
 		"POST /api/networks":                            s.createNetwork,
@@ -78,9 +84,13 @@ func Run(ctx context.Context) error {
 		"PUT /api/networks/{ns}/chain":                  s.updateChain,
 		"POST /api/networks/{ns}/nodes":                 s.addNode,
 		"DELETE /api/networks/{ns}/nodes/{name}":        s.deleteNode,
+		"POST /api/networks/{ns}/nodes/{name}/move":     s.moveNode,
 		"POST /api/networks/{ns}/nodes/{name}/{action}": s.nodeAction,
 		"GET /api/networks/{ns}/nodes/{name}/logs":      s.nodeLogs,
 		"GET /api/networks/{ns}/explorer":               s.explorer,
+		"GET /api/networks/{ns}/faucet":                 s.faucet,
+		"PUT /api/networks/{ns}/faucet":                 s.deployFaucet,
+		"DELETE /api/networks/{ns}/faucet":              s.deleteFaucet,
 		"PUT /api/networks/{ns}/explorer":               s.deployExplorer,
 		"POST /api/networks/{ns}/explorer/restart":      s.restartExplorer,
 		"POST /api/networks/{ns}/explorer/pause":        s.pauseExplorer,
@@ -91,10 +101,22 @@ func Run(ctx context.Context) error {
 		"PUT /api/networks/{ns}/domain":                 s.setDomain,
 		"GET /api/networks/{ns}/dns":                    s.dns,
 		"PUT /api/settings/dashboard":                   s.setDashboardHost,
+		"GET /api/settings/edge":                        s.getEdge,
+		"PUT /api/settings/edge":                        s.setEdge,
+		"GET /api/settings/edge/suggest":                s.suggest,
+		"PUT /api/settings/edge/cloudflare":             s.connectCloudflare,
+		"DELETE /api/settings/edge/cloudflare":          s.disconnectCloudflare,
 		"DELETE /api/networks/{ns}/explorer":            s.deleteExplorer,
 		"GET /api/kinds":                                s.kinds,
 		"GET /api/settings":                             s.settings,
 		"PUT /api/settings":                             s.saveSettings,
+		"GET /api/settings/alerts":                      s.alerts,
+		"GET /api/settings/storage":                     s.storage,
+		"PUT /api/settings/storage":                     s.saveStorage,
+		"GET /api/networks/{ns}/snapshot":               s.snapshot,
+		"GET /api/networks/{ns}/join":                   s.join,
+		"PUT /api/settings/alerts":                      s.saveAlerts,
+		"POST /api/settings/alerts/test":                s.testAlert,
 		"POST /api/password":                            s.a.password,
 		"POST /api/logout":                              s.a.logout,
 	} {

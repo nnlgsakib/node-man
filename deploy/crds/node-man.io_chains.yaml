@@ -113,6 +113,46 @@ spec:
                 required:
                 - path
                 type: object
+              guards:
+                description: |-
+                  Filters in front of public ports (run by the supervisor): an endpoint on a guarded port
+                  reaches its nodes through the guard.
+                items:
+                  description: |-
+                    Guard: a proxy in front of one port. JSON-RPC requests (one or a batch) are checked by method;
+                    other requests by URL path (CometBFT's /unsafe_flush_mempool, say). WebSocket upgrades pass
+                    (their messages are not checked: serve them only from nodes without risky APIs).
+                  properties:
+                    allow:
+                      description: 'Method or path prefixes allowed; empty: all but
+                        Deny.'
+                      items:
+                        type: string
+                      type: array
+                    deny:
+                      description: Method or path prefixes refused.
+                      items:
+                        type: string
+                      type: array
+                    listen:
+                      description: The port it listens on.
+                      format: int32
+                      type: integer
+                    maxBatch:
+                      description: Most requests in one JSON-RPC batch (default 20).
+                      type: integer
+                    maxBody:
+                      description: Largest request body in bytes (default 1 MiB).
+                      format: int64
+                      type: integer
+                    port:
+                      description: The chain port it guards.
+                      type: string
+                  required:
+                  - listen
+                  - port
+                  type: object
+                type: array
               health:
                 description: Stuck and disk detection.
                 properties:
@@ -172,8 +212,9 @@ spec:
                 description: How nodes find each other.
                 properties:
                   format:
-                    description: 'One peer, from its node: data .Name .Host (its Service)
-                      .Fields (its status fields; .Fields.id is the identity).'
+                    description: |-
+                      One peer, from its node: data .Name .Host (its Service name) .IP (its Service IP, no DNS needed)
+                      .Fields (its status fields; .Fields.id is the identity).
                     type: string
                   separator:
                     description: Joins the peers into .Peers. Default ",".
@@ -329,12 +370,19 @@ spec:
                 description: What a node's snapshot holds, for new nodes to start
                   from (Node bootstrap).
                 properties:
+                  every:
+                    description: 'How often a snapshot goes to the storage of Settings
+                      (a Go duration, e.g. 24h); empty: never.'
+                    type: string
                   exclude:
                     description: Paths in the home it leaves out (a node's own signing
                       state, say).
                     items:
                       type: string
                     type: array
+                  keep:
+                    description: How many snapshots the storage keeps (default 3).
+                    type: integer
                   paths:
                     description: Paths in the home it copies. Default [data].
                     items:

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type Kind, type Server } from '../api';
-import { Icon, StreamLog, usePoll } from '../ui';
+import { Icon, StreamLog, spread, usePoll } from '../ui';
 
 const profileText: Record<string, string> = {
   devnet: 'For development: fast blocks, short epochs, a small committee.',
@@ -100,6 +100,7 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
             <button className="btn" onClick={() => setVals([...vals, ready[vals.length % ready.length]?.Name ?? ''])}><Icon name="plus" />Add validator</button>
             <span className="note">{vals.length} validators: the chain keeps going with up to {Math.floor((vals.length - 1) / 3)} of them down.</span>
           </div>
+          {spread(vals) && <p className={profile === 'devnet' ? 'note' : 'error'}>{spread(vals)}{profile === 'devnet' ? ' Allowed on a devnet.' : ''}</p>}
         </div>
       </section>
       <section className="panel">

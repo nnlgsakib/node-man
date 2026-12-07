@@ -1,5 +1,5 @@
 import type { NetSummary, Server, Slot } from '../api';
-import { Icon, Meter, Status, bytes, cores, phaseOf, usePoll } from '../ui';
+import { Icon, Meter, Status, bytes, cores, phaseOf, spread, usePoll } from '../ui';
 
 // The rack: every server as a unit, its nodes as slots lit by their state. Then the networks.
 export function Rack({ servers }: { servers: Server[] }) {
@@ -41,6 +41,10 @@ export function Overview({ nets }: { nets: NetSummary[] | null }) {
   const servers = usePoll<Server[]>('/api/servers', 15000);
   const list = servers.data ?? [];
   const nodes = list.reduce((a, s) => a + (s.Nodes?.length ?? 0), 0);
+  // per network, where its validators run
+  const vals: Record<string, string[]> = {};
+  list.forEach((s) => s.Nodes?.forEach((n) => { if (n.Role === 'validator') (vals[n.Network] ??= []).push(s.Name); }));
+  const risks = Object.entries(vals).map(([net, hosts]) => [net, spread(hosts)]).filter(([, why]) => why);
   return (
     <div className="page">
       <div className="head">
@@ -54,6 +58,7 @@ export function Overview({ nets }: { nets: NetSummary[] | null }) {
         </div>
       </div>
       {servers.error && <p className="error">{servers.error}</p>}
+      {risks.map(([net, why]) => <p key={net} className="error"><b>{net}</b>: {why}</p>)}
       <section className="panel">
         <div className="phead"><h2>Fleet</h2><span className="note">Each node is lit by its state; click it to open its network</span></div>
         <div className="pbody"><Rack servers={list} /></div>
