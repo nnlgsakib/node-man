@@ -199,7 +199,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.4.1 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.0 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -437,17 +437,55 @@ alerts. The icons on each row:
 | Release (open lock) | shown only when a node stopped itself for safety (see below) |
 | Delete (bin) | removes the node; tick **Also delete its chain data** to free its disk. Keys are kept |
 
-**Add node** (top right): role, name, server, disk size, and **Start from**: sync from block 1,
-or a copy of another node's data (much faster; that node pauses for the copy). Also:
+Click a node's name for **its page**: state and probe fields, logs, restart, stop, move (when its
+server is down), **Download
+keys** (its key files, plus the operator key if node-man keeps one; asks for password and code),
+**Download data** (not for validators), delete, and its **Settings (spec)** as YAML (saved, the
+node restarts with them; chain, role and server stay) with the whole resource below.
 
-- **Bootstrap node**: opens p2p on the server's public IP for outside nodes (section 6.3).
-- **Import keys of an existing node**: upload its `priv_validator_key.json` (and `node_key.json`,
-  `priv_validator_state.json`) to move a validator here, e.g. from a machine you ran by hand. The
-  role becomes validator. **Stop the old one first and never start it again**: two copies of one
-  validator double-sign and get slashed. With its `priv_validator_state.json` the node also
-  refuses to re-sign heights the old one signed.
+**Add node** (top right) walks through four steps:
 
-Brand-new validators register on-chain with the chain's own tools, then import their key here.
+1. **Role**: validator, rpc, full, archive or seed, each with what it is for.
+2. **Server**: each ready server with its load and public IP. For a validator, a server that
+   would hold a third or more of the validators is flagged (the dashboard refuses it, except on
+   devnets).
+3. **Setup**: name and disk size, then what the role needs:
+   - rpc, full, archive, seed: **Start from** (block 1, the stored snapshot, or a copy of another
+     node's data); full and seed: **Bootstrap node** (p2p open on a public IP or through a relay,
+     section 6.3); rpc: the addresses it serves.
+   - validator, **New validator**: the node makes new keys, and you pick its **operator key**, the
+     key that holds the bond (100,000 NIRA) and the rewards: **a new key** node-man makes, or **my
+     key** pasted in (a funded one, say). It stays in Secret `<node>-operator` only until the
+     validator is on the chain (see below): while it is there, whoever controls the cluster controls
+     the bond. With **Register by itself** node-man sends the bond as soon as the node is synced and
+     the key is funded.
+   - validator, **Move a registered validator here**: upload its `priv_validator_key.json`,
+     `node_key.json`, `duty_key.json` and `priv_validator_state.json` (e.g. from a machine you ran by
+     hand). **Stop the old one first and never start it again**: two copies of one validator
+     double-sign and get slashed. With its `priv_validator_state.json` the node refuses to re-sign
+     heights the old one signed; without its `duty_key.json` it cannot vote on checkpoints and is jailed.
+4. **Review**, then **Create node**: you land on the node's page.
+
+### A new validator's setup
+
+The node's page shows **Validator setup** (a validator not on the chain yet shows **setup not
+finished** in the Nodes list):
+
+1. **Node synced**: registering before it caught up gets it jailed.
+2. **Operator key**: make a new one or paste yours, if not chosen when adding the node.
+3. **Bond funded**: the balance against the bond plus fees; send the shortfall to the address shown.
+4. **Register**: the node builds the register transaction (its keys sign a proof for this operator)
+   and node-man checks it with the chain first; a refusal shows here (say, this key already runs a
+   validator). **Send the bond now**, or tick **Send by itself** (checked every 30 s). After a
+   failure it stops sending by itself until you tick it again.
+5. **Active**: pending until the next epoch (about 1 hour), then active.
+6. **Operator key to a cold wallet**: **Download keys** (the file has `operator.key`), import it
+   into a cold or hardware wallet, then **Remove the key from the cluster** (password and code;
+   node-man deletes its only copy). From then on manage the validator from that wallet in the
+   explorer's **My validator** page: claim rewards, change the duty key, unjail, exit and withdraw.
+
+The chain's steps come from its kind (`chains/nira/network.yaml`, `join:`): nothing about Nira is
+built into node-man.
 
 ### States
 
@@ -638,7 +676,7 @@ CPU, memory and disk.
 ## 12. Upgrading node-man
 
 ```bash
-gh release download v0.4.1 -R nnlgsakib/node-man -p node-man.yaml --clobber
+gh release download v0.5.0 -R nnlgsakib/node-man -p node-man.yaml --clobber
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ```
 

@@ -145,24 +145,33 @@ func (s *Server) runOnServer(ctx context.Context, server, script string) (string
 				Command:         []string{"nsenter", "-t", "1", "-m", "-u", "-n", "-i", "sh", "-c", script},
 				SecurityContext: &corev1.SecurityContext{Privileged: &yes, RunAsUser: &root}}}},
 	}
+	out, err := s.runPod(ctx, pod)
+	if err != nil {
+		return out, fmt.Errorf("on %s: %w", server, err)
+	}
+	return out, nil
+}
+
+// runPod: a one-off pod; its output once it ends (5 minutes at most).
+func (s *Server) runPod(ctx context.Context, pod *corev1.Pod) (string, error) {
 	if err := s.c.Create(ctx, pod); err != nil {
 		return "", err
 	}
 	defer s.c.Delete(context.Background(), pod)
-	deadline := time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(5 * time.Minute)
 	for {
 		if err := s.c.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 			return "", err
 		}
 		if p := pod.Status.Phase; p == corev1.PodSucceeded || p == corev1.PodFailed {
-			b, _ := s.cs.CoreV1().Pods(s.ns).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+			b, _ := s.cs.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
 			if p == corev1.PodFailed {
-				return string(b), fmt.Errorf("failed on %s", server)
+				return string(b), fmt.Errorf("failed")
 			}
 			return string(b), nil
 		}
 		if time.Now().After(deadline) {
-			return "", fmt.Errorf("no answer from %s in 2 minutes (%s)", server, pod.Status.Phase)
+			return "", fmt.Errorf("no answer in 5 minutes (%s)", pod.Status.Phase)
 		}
 		select {
 		case <-ctx.Done():

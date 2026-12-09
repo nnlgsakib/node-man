@@ -195,6 +195,8 @@ type Probe struct {
 	Fields map[string]string `json:"fields"`
 	// Only for these roles; empty: all.
 	Roles []string `json:"roles,omitempty"`
+	// A failure does not count against the node (a field there only later, say a validator before it registers).
+	Optional bool `json:"optional,omitempty"`
 }
 
 type Role struct {

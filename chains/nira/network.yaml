@@ -20,6 +20,7 @@ import:
   priv_validator_key.json: config/priv_validator_key.json   # the validator's signing key
   node_key.json: config/node_key.json                       # its p2p identity
   priv_validator_state.json: data/priv_validator_state.json # last signed height: guards double-signing
+  duty_key.json: config/duty_key.json                       # signs checkpoint votes (no funds); a new one gets the validator jailed
 # A bootstrap node: reachable from the internet so other operators' nodes can peer with it. The
 # port opens on its server's public IP, or on another server's through a relay (a server without a
 # public IP); args tell the node that address (templated: .IP .Port); peer is
@@ -44,3 +45,13 @@ stateSync: {role: rpc, port: rpc, every: 1000}
 privateRoles: [archive]
 # The coin, as wallets and the faucet show it.
 symbol: NIRA
+# A new validator joins the running chain (Add node, validator): its node makes new keys and syncs;
+# then the operator wallet (the person's own, or a key node-man keeps) sends the bond with the
+# register transaction that `tx` prints (run in the node's pod; JSON to, value in wei, data).
+join:
+  role: validator
+  after: {field: catchingUp, value: "false"}   # synced: registering earlier gets it jailed
+  tx: [nirad, duty, register-tx, --operator, "{{.Operator}}", --home, "{{.Home}}", --chain-id, "{{.Vars.chainId}}"]
+  rpc: evm                                     # EVM JSON-RPC: balance, checks, sending
+  status: validatorStatus                      # probe field, there once registered
+  tool: ghcr.io/nnlgsakib/nira-gen:0.1.1       # has cast: a kept key's address, sending with it

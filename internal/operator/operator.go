@@ -377,7 +377,7 @@ func (r *Reconciler) observe(ctx context.Context, n *v1.Node, c *v1.Chain, peers
 				continue
 			}
 			if err := r.probe(p, host, fields); err != nil {
-				ok = false
+				ok = ok && p.Optional
 				lg.V(1).Info("probe", "node", n.Name, "error", err.Error())
 			}
 		}

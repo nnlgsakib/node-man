@@ -50,7 +50,7 @@ No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 From a release (pinned image; Releases below):
 
 ```bash
-gh release download v0.4.1 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.0 -R nnlgsakib/node-man -p node-man.yaml
 kubectl apply -f node-man.yaml
 ```
 
@@ -211,8 +211,10 @@ app. From it:
 - **Networks**: create one (devnet, testnet, mainnet profile; genesis and keys made inside the
   cluster, never leaving it), with its validators spread over servers and its RPC and archive
   nodes; delete one (typed name).
-- **Nodes**: add (role, server, disk, start from a copy of another node), logs (live), restart,
-  maintenance stop and start, release a safety stop, delete (optionally its data).
+- **Nodes**: add in steps (role, server, setup per role, review); a new validator syncs, its
+  operator key (made or pasted, kept only until it is on the chain) gets the bond, registers by
+  itself and goes to a cold wallet after. Each node has a page: logs, restart, maintenance stop,
+  release a safety stop, key and data download, spec as YAML, delete.
 - **Explorer**: deploy, update, restart, remove; its indexing state.
 - **Public endpoints**: addresses per role and port, Let's Encrypt, rate limit.
 - **Software**: roll out a new image (one node at a time), schedule upgrades at a height.

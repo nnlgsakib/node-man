@@ -47,7 +47,7 @@ function Console() {
   if (r[0] === 'servers' && r[1]) page = <ServerPage name={r[1]} />;
   else if (r[0] === 'servers') page = <Servers />;
   else if (r[0] === 'new') page = <NewNetwork onMade={() => nets.reload()} />;
-  else if (r[0] === 'n' && r[1]) page = <NetworkPage ns={r[1]} tab={r[2] || 'nodes'} onGone={() => nets.reload()} />;
+  else if (r[0] === 'n' && r[1]) page = <NetworkPage ns={r[1]} tab={r[2] || 'nodes'} node={r[3]} onGone={() => nets.reload()} />;
   else if (r[0] === 'settings') page = <Settings />;
   else page = <Overview nets={nets.data} />;
   return (

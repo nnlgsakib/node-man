@@ -228,3 +228,26 @@ svg.spark { display: block; width: 100%; height: 44px; }
 .steps { margin: 0 0 12px; padding-left: 20px; font-size: 14px; line-height: 1.6; color: var(--muted); }
 .steps ul { margin: 2px 0; padding-left: 18px; }
 .steps a { color: var(--action); }
+
+/* Add node wizard and the node page */
+.wsteps { display: flex; gap: 6px; list-style: none; margin: 0 0 16px; padding: 0; counter-reset: s; }
+.wsteps li { flex: 1; padding: 6px 10px; border-top: 3px solid var(--rule-2); color: var(--muted); font-size: 13px; counter-increment: s; }
+.wsteps li::before { content: counter(s) '. '; }
+.wsteps li.done { border-color: color-mix(in srgb, var(--action) 50%, transparent); }
+.wsteps li.on { border-color: var(--action); color: var(--text); font-weight: 600; }
+.warn-text { color: #f0c47c; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: 14px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-width: 0; }
+.check-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.check-steps > li { position: relative; padding: 8px 0 8px 32px; color: var(--muted); font-size: 14px; }
+.check-steps > li::before { content: ''; position: absolute; left: 6px; top: 12px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--rule-2); }
+.check-steps > li.on { color: var(--text); }
+.check-steps > li.on::before { border-color: var(--action); }
+.check-steps > li.done::before { background: var(--ok); border-color: var(--ok); }
+.check-steps > li > div { margin-top: 6px; color: var(--text); }
+.check-steps > li > div > * + * { margin-top: 8px; }
+.check-steps p { margin: 0; }
+code.wrap { word-break: break-all; }
+textarea.code, pre.code { width: 100%; box-sizing: border-box; font: 12px/1.5 var(--mono); background: var(--ink); color: var(--text); border: 1px solid var(--rule); border-radius: var(--r-sm); padding: 10px; }
+pre.code { overflow: auto; max-height: 420px; white-space: pre; }

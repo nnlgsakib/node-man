@@ -61,6 +61,7 @@ spec:
       fields: {peers: result.n_peers}
     - url: "http://{{.Host}}:1317/nira/v1/validators/0x{{.Fields.consAddress}}"
       roles: [validator]
+      optional: true   # not there before it registers
       fields: {validatorId: id, validatorStatus: status, seated: seated, signedThisEpoch: signed_this_epoch}
   # New nodes start from a running node's data (Node spec.bootstrap.from). The signing state stays.
   snapshot: {paths: [data], exclude: [data/priv_validator_state.json], roles: [full, rpc, archive], every: 24h, keep: 3}  # every: to the storage of Settings

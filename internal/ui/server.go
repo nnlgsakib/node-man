@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -31,6 +32,7 @@ var web embed.FS
 type Server struct {
 	c     client.Client
 	cs    *kubernetes.Clientset
+	cfg   *rest.Config
 	a     *auth
 	ns    string // node-man's namespace
 	image string // node-man's image (the network generator Job's loader)
@@ -58,7 +60,7 @@ func Run(ctx context.Context) error {
 	if ns == "" {
 		ns = "node-man"
 	}
-	s := &Server{c: c, cs: cs, ns: ns, image: os.Getenv("NODE_MAN_IMAGE"),
+	s := &Server{c: c, cs: cs, cfg: cfg, ns: ns, image: os.Getenv("NODE_MAN_IMAGE"),
 		a: &auth{c: c, ns: ns, fails: map[string][]time.Time{}, open: os.Getenv("NODE_MAN_UI_NO_LOGIN") == "1"}, res: &resources{hist: map[string][]sample{}}}
 	if err := s.a.load(ctx); err != nil {
 		return err
@@ -68,57 +70,65 @@ func Run(ctx context.Context) error {
 	}
 	go s.res.run(ctx, s)
 	go s.tunnelLoop(ctx)
+	go s.joinLoop(ctx)
 
 	api := http.NewServeMux()
 	for p, h := range map[string]http.HandlerFunc{
-		"GET /api/servers":                              s.servers,
-		"POST /api/servers":                             s.addServer,
-		"POST /api/servers/{name}/cordon":               s.cordon,
-		"GET /api/servers/{name}/firewall":              s.firewall,
-		"PUT /api/servers/{name}/firewall":              s.setFirewall,
-		"DELETE /api/servers/{name}":                    s.removeServer,
-		"GET /api/networks":                             s.networks,
-		"POST /api/networks":                            s.createNetwork,
-		"GET /api/networks/{ns}":                        s.network,
-		"DELETE /api/networks/{ns}":                     s.deleteNetwork,
-		"PUT /api/networks/{ns}/chain":                  s.updateChain,
-		"POST /api/networks/{ns}/nodes":                 s.addNode,
-		"DELETE /api/networks/{ns}/nodes/{name}":        s.deleteNode,
-		"POST /api/networks/{ns}/nodes/{name}/move":     s.moveNode,
-		"POST /api/networks/{ns}/nodes/{name}/{action}": s.nodeAction,
-		"GET /api/networks/{ns}/nodes/{name}/logs":      s.nodeLogs,
-		"GET /api/networks/{ns}/explorer":               s.explorer,
-		"GET /api/networks/{ns}/faucet":                 s.faucet,
-		"PUT /api/networks/{ns}/faucet":                 s.deployFaucet,
-		"DELETE /api/networks/{ns}/faucet":              s.deleteFaucet,
-		"PUT /api/networks/{ns}/explorer":               s.deployExplorer,
-		"POST /api/networks/{ns}/explorer/restart":      s.restartExplorer,
-		"POST /api/networks/{ns}/explorer/pause":        s.pauseExplorer,
-		"GET /api/networks/{ns}/info":                   s.info,
-		"GET /api/networks/{ns}/genesis":                s.genesis,
-		"POST /api/networks/{ns}/keys":                  s.exportKeys,
-		"GET /api/networks/{ns}/nodes/{name}/snapshot":  s.nodeSnapshot,
-		"PUT /api/networks/{ns}/domain":                 s.setDomain,
-		"GET /api/networks/{ns}/dns":                    s.dns,
-		"PUT /api/settings/dashboard":                   s.setDashboardHost,
-		"GET /api/settings/edge":                        s.getEdge,
-		"PUT /api/settings/edge":                        s.setEdge,
-		"GET /api/settings/edge/suggest":                s.suggest,
-		"PUT /api/settings/edge/cloudflare":             s.connectCloudflare,
-		"DELETE /api/settings/edge/cloudflare":          s.disconnectCloudflare,
-		"DELETE /api/networks/{ns}/explorer":            s.deleteExplorer,
-		"GET /api/kinds":                                s.kinds,
-		"GET /api/settings":                             s.settings,
-		"PUT /api/settings":                             s.saveSettings,
-		"GET /api/settings/alerts":                      s.alerts,
-		"GET /api/settings/storage":                     s.storage,
-		"PUT /api/settings/storage":                     s.saveStorage,
-		"GET /api/networks/{ns}/snapshot":               s.snapshot,
-		"GET /api/networks/{ns}/join":                   s.join,
-		"PUT /api/settings/alerts":                      s.saveAlerts,
-		"POST /api/settings/alerts/test":                s.testAlert,
-		"POST /api/password":                            s.a.password,
-		"POST /api/logout":                              s.a.logout,
+		"GET /api/servers":                                     s.servers,
+		"POST /api/servers":                                    s.addServer,
+		"POST /api/servers/{name}/cordon":                      s.cordon,
+		"GET /api/servers/{name}/firewall":                     s.firewall,
+		"PUT /api/servers/{name}/firewall":                     s.setFirewall,
+		"DELETE /api/servers/{name}":                           s.removeServer,
+		"GET /api/networks":                                    s.networks,
+		"POST /api/networks":                                   s.createNetwork,
+		"GET /api/networks/{ns}":                               s.network,
+		"DELETE /api/networks/{ns}":                            s.deleteNetwork,
+		"PUT /api/networks/{ns}/chain":                         s.updateChain,
+		"POST /api/networks/{ns}/nodes":                        s.addNode,
+		"DELETE /api/networks/{ns}/nodes/{name}":               s.deleteNode,
+		"POST /api/networks/{ns}/nodes/{name}/move":            s.moveNode,
+		"POST /api/networks/{ns}/nodes/{name}/{action}":        s.nodeAction,
+		"GET /api/networks/{ns}/nodes/{name}/logs":             s.nodeLogs,
+		"GET /api/networks/{ns}/nodes/{name}":                  s.node,
+		"PUT /api/networks/{ns}/nodes/{name}/spec":             s.setNodeSpec,
+		"POST /api/networks/{ns}/nodes/{name}/keys":            s.nodeKeys,
+		"GET /api/networks/{ns}/nodes/{name}/join":             s.getJoin,
+		"PUT /api/networks/{ns}/nodes/{name}/join":             s.setJoin,
+		"POST /api/networks/{ns}/nodes/{name}/join/send":       s.joinSend,
+		"POST /api/networks/{ns}/nodes/{name}/join/remove-key": s.removeKey,
+		"GET /api/networks/{ns}/explorer":                      s.explorer,
+		"GET /api/networks/{ns}/faucet":                        s.faucet,
+		"PUT /api/networks/{ns}/faucet":                        s.deployFaucet,
+		"DELETE /api/networks/{ns}/faucet":                     s.deleteFaucet,
+		"PUT /api/networks/{ns}/explorer":                      s.deployExplorer,
+		"POST /api/networks/{ns}/explorer/restart":             s.restartExplorer,
+		"POST /api/networks/{ns}/explorer/pause":               s.pauseExplorer,
+		"GET /api/networks/{ns}/info":                          s.info,
+		"GET /api/networks/{ns}/genesis":                       s.genesis,
+		"POST /api/networks/{ns}/keys":                         s.exportKeys,
+		"GET /api/networks/{ns}/nodes/{name}/snapshot":         s.nodeSnapshot,
+		"PUT /api/networks/{ns}/domain":                        s.setDomain,
+		"GET /api/networks/{ns}/dns":                           s.dns,
+		"PUT /api/settings/dashboard":                          s.setDashboardHost,
+		"GET /api/settings/edge":                               s.getEdge,
+		"PUT /api/settings/edge":                               s.setEdge,
+		"GET /api/settings/edge/suggest":                       s.suggest,
+		"PUT /api/settings/edge/cloudflare":                    s.connectCloudflare,
+		"DELETE /api/settings/edge/cloudflare":                 s.disconnectCloudflare,
+		"DELETE /api/networks/{ns}/explorer":                   s.deleteExplorer,
+		"GET /api/kinds":                                       s.kinds,
+		"GET /api/settings":                                    s.settings,
+		"PUT /api/settings":                                    s.saveSettings,
+		"GET /api/settings/alerts":                             s.alerts,
+		"GET /api/settings/storage":                            s.storage,
+		"PUT /api/settings/storage":                            s.saveStorage,
+		"GET /api/networks/{ns}/snapshot":                      s.snapshot,
+		"GET /api/networks/{ns}/join":                          s.join,
+		"PUT /api/settings/alerts":                             s.saveAlerts,
+		"POST /api/settings/alerts/test":                       s.testAlert,
+		"POST /api/password":                                   s.a.password,
+		"POST /api/logout":                                     s.a.logout,
 	} {
 		api.HandleFunc(p, h)
 	}

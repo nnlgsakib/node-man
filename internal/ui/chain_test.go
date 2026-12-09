@@ -57,7 +57,7 @@ func TestImportTgz(t *testing.T) {
 		}
 		names = append(names, h.Name)
 	}
-	want := "config/node_key.json config/priv_validator_key.json data/priv_validator_state.json"
+	want := "config/duty_key.json config/node_key.json config/priv_validator_key.json data/priv_validator_state.json"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("files %v, want %s", names, want)
 	}

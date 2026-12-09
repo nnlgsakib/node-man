@@ -55,6 +55,7 @@ type kind struct {
 		Domain       struct{ Endpoints []v1.Endpoint }
 		PrivateRoles []string `json:"privateRoles"`
 		Symbol       string   `json:"symbol"`
+		Join         joinConf
 		StateSync    struct {
 			Role, Port string
 			Every      int64
@@ -395,6 +396,12 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		reply(w, nil, err)
 		return
+	}
+	if in.Role == k.Net.Join.Role && len(in.Keys) == 0 {
+		if err := s.optionalProbes(r.Context(), c, k); err != nil {
+			reply(w, nil, err)
+			return
+		}
 	}
 	var relayTo int32 // the node's p2p port, for its relay
 	if in.PublicP2P {

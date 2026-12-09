@@ -109,7 +109,7 @@ function Exports({ ns, net }: { ns: string; net: Network }) {
         </div>
         <p className="note">A copy of a node's data, to start a node fast anywhere. Validators' data is never exported: it holds their signing state.</p>
       </div>
-      {keys && <KeyExport ns={ns} onClose={() => setKeys(false)} />}
+      {keys && <KeyExport path={`/api/networks/${ns}/keys`} file={`${ns}-keys.tar.gz`} onClose={() => setKeys(false)} />}
       {ask && (
         <Confirm title={`Download ${snap}'s chain data`} action="Download" onClose={() => setAsk(false)}
           onDo={async () => { location.href = `/api/networks/${ns}/nodes/${snap}/snapshot`; }}>
@@ -120,14 +120,14 @@ function Exports({ ns, net }: { ns: string; net: Network }) {
   );
 }
 
-function KeyExport({ ns, onClose }: { ns: string; onClose: () => void }) {
+export function KeyExport({ path, file, onClose }: { path: string; file: string; onClose: () => void }) {
   const [pw, setPw] = useState('');
   const [code, setCode] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true); setErr('');
-    try { await api.download(`/api/networks/${ns}/keys`, { Password: pw, Code: code }, `${ns}-keys.tar.gz`); onClose(); }
+    try { await api.download(path, { Password: pw, Code: code }, file); onClose(); }
     catch (e) { setErr((e as Error).message); setBusy(false); }
   };
   return (
@@ -135,7 +135,7 @@ function KeyExport({ ns, onClose }: { ns: string; onClose: () => void }) {
       <button className="btn ghost" onClick={onClose}>Cancel</button>
       <button className="btn danger" disabled={busy || (!mode.noLogin && (!pw || code.length !== 6))} onClick={go}>Download keys</button>
     </>}>
-      <p>Anyone with this file can sign as these validators and spend the admin and operator accounts. Store it encrypted and offline, e.g. <code>gpg -c {ns}-keys.tar.gz</code>, then delete the plain file.</p>
+      <p>Anyone with this file can sign as these validators and spend the admin and operator accounts. Store it encrypted and offline, e.g. <code>gpg -c {file}</code>, then delete the plain file.</p>
       <p className="note">Never start a copy of a validator while it runs here: two signers with one key get it slashed.</p>
       {!mode.noLogin && <div className="grid2">
         <label className="field">Password<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" /></label>

@@ -251,6 +251,9 @@ spec:
                       items:
                         type: string
                       type: array
+                    optional:
+                      description: A failure does not count against the node (a field there only later, say a validator before it registers).
+                      type: boolean
                     url:
                       type: string
                   required:
