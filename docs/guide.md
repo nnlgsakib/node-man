@@ -241,7 +241,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.3 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.4 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -727,7 +727,7 @@ On the first server, as root:
 
 ```bash
 curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash
-bash update.sh v0.5.3          # or a given release (the script from that release)
+bash update.sh v0.5.4          # or a given release (the script from that release)
 ```
 
 It shows the running and the new version, applies the release's `node-man.yaml` and waits for the
@@ -737,8 +737,8 @@ Their supervisor (node-man's part in each node pod) moves to the new version at 
 chain-software upgrade (section 10), which restarts it anyway. Settings, keys and the account stay:
 they are in Secrets.
 
-From a PC instead: `gh release download v0.5.3 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
-`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.3 an update restarted the node
+From a PC instead: `gh release download v0.5.4 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
+`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.4 an update restarted the node
 pods, one at a time, without stopping the chain.
 
 ---

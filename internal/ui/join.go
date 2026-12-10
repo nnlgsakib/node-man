@@ -475,9 +475,12 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 	spec, _ := yaml.Marshal(n.Spec)
 	var op corev1.Secret
 	kept := s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name + "-operator"}, &op) == nil
+	// setup only for a validator joining the running chain: genesis and moved validators (keys
+	// imported) are registered already
+	join := len(k.Net.Join.Tx) > 0 && k.Net.Join.Role == n.Spec.Role && (n.Annotations[joinAnnot] != "" || n.Spec.Keys == "")
 	reply(w, map[string]any{"node": infoOf(&n), "yaml": string(y), "spec": string(spec), "signer": c.Spec.Roles[n.Spec.Role].Signer,
-		"join": len(k.Net.Join.Tx) > 0 && k.Net.Join.Role == n.Spec.Role, "keys": slices.Sorted(maps.Keys(k.Net.Import)),
-		"operatorKey": kept, "relay": n.Annotations[relayAnnot]}, nil)
+		"join": join, "keys": slices.Sorted(maps.Keys(k.Net.Import)),
+		"operatorKey": kept, "genesisOperator": s.genesisOperator(ctx, ns, name) != nil, "relay": n.Annotations[relayAnnot]}, nil)
 }
 
 // setNodeSpec: the node's spec, edited as YAML; the operator applies it. Chain, role and server
@@ -545,6 +548,8 @@ func (s *Server) nodeKeys(w http.ResponseWriter, r *http.Request) {
 	var op corev1.Secret
 	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name + "-operator"}, &op) == nil {
 		files[name+"/operator.key"] = op.Data["key"]
+	} else if b := s.genesisOperator(ctx, ns, name); b != nil {
+		files[name+"/operator.key"] = b
 	}
 	if len(files) == 0 {
 		bad(w, "no keys: the node must be running to read them")
@@ -616,4 +621,14 @@ func (s *Server) removeKey(w http.ResponseWriter, r *http.Request) {
 	jc.rec.Keep, jc.rec.Auto, jc.rec.Removed = false, false, true
 	log.Printf("%s/%s: operator key %s removed from the cluster by %s", jc.n.Namespace, jc.n.Name, jc.rec.Operator, clientIP(r))
 	reply(w, "ok", s.saveJoin(ctx, jc))
+}
+
+// genesisOperator: a genesis validator's operator key (hex), kept in network-keys when the
+// network was made here; nil for others.
+func (s *Server) genesisOperator(ctx context.Context, ns, name string) []byte {
+	var sec corev1.Secret
+	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "network-keys"}, &sec) != nil {
+		return nil
+	}
+	return sec.Data[name+".operator.key"]
 }

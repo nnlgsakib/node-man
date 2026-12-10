@@ -5,7 +5,7 @@ import { KeyExport } from './Chain';
 import { Logs, MoveNode } from './Network';
 
 interface NodeDetail {
-  node: NodeInfo; yaml: string; spec: string; signer: boolean; join: boolean; keys: string[]; operatorKey: boolean; relay: string;
+  node: NodeInfo; yaml: string; spec: string; signer: boolean; join: boolean; keys: string[]; operatorKey: boolean; genesisOperator: boolean; relay: string;
 }
 interface Join {
   operator?: string; keep?: boolean; removed?: boolean; auto?: boolean; tx?: { To: string; Value: string; Data: string }; hash?: string; error?: string;
@@ -24,7 +24,7 @@ const coins = (wei?: string) => {
 export function NodePage({ ns, name, net, reload }: { ns: string; name: string; net: Network; reload: () => void }) {
   const d = usePoll<NodeDetail>(`/api/networks/${ns}/nodes/${name}`, 5000);
   const servers = usePoll<Server[]>('/api/servers', 30000);
-  const [ask, setAsk] = useState<'' | 'restart' | 'hold' | 'delete' | 'keys' | 'logs' | 'move'>('');
+  const [ask, setAsk] = useState<'' | 'restart' | 'hold' | 'delete' | 'keys' | 'logs' | 'move' | 'opkey'>('');
   const [wipe, setWipe] = useState(false);
   if (d.error) return <p className="error">{d.error}</p>;
   if (!d.data) return <p className="muted">Loading…</p>;
@@ -48,6 +48,7 @@ export function NodePage({ ns, name, net, reload }: { ns: string; name: string; 
         {n.Phase === 'Held' && !n.Hold && <button className="btn" onClick={() => act('release')}><Icon name="unlock" />Release the safety stop</button>}
         {servers.data?.some((s) => s.Name === n.Host && !s.Ready) && <button className="btn" onClick={() => setAsk('move')}><Icon name="move" />Move off the dead server</button>}
         <button className="btn" onClick={() => setAsk('keys')}><Icon name="out" />Download keys</button>
+        {d.data.genesisOperator && <button className="btn" onClick={() => setAsk('opkey')} title="The genesis validator's operator wallet (bond, rewards): one hex private key, to import into a wallet"><Icon name="out" />Operator key</button>}
         {!val && <a className="btn" href={`/api/networks/${ns}/nodes/${name}/snapshot`} download><Icon name="out" />Download data</a>}
         <button className="btn danger" onClick={() => { setWipe(false); setAsk('delete'); }}><Icon name="trash" />Delete</button>
       </div>
@@ -72,6 +73,7 @@ export function NodePage({ ns, name, net, reload }: { ns: string; name: string; 
 
       {ask === 'logs' && <Logs ns={ns} node={name} onClose={() => setAsk('')} />}
       {ask === 'keys' && <KeyExport path={`/api/networks/${ns}/nodes/${name}/keys`} file={`${name}-keys.tar.gz`} onClose={() => setAsk('')} />}
+      {ask === 'opkey' && <KeyExport path={`/api/networks/${ns}/keys?only=network-keys/${name}.operator.key`} file={`${ns}-${name}-operator.key`} onClose={() => setAsk('')} />}
       {ask === 'move' && <MoveNode ns={ns} net={net} node={n} servers={servers.data ?? []} onClose={() => { setAsk(''); d.reload(); }} />}
       {ask === 'restart' && (
         <Confirm title={`Restart ${name}`} action="Restart" onClose={() => setAsk('')} onDo={() => act('restart')}>
