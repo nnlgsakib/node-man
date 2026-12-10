@@ -42,6 +42,7 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) {
 		Name, Kind, Profile, ChainID, Admin string
 		Validators                          []string // a host per genesis validator
 		Extra                               []extraNode
+		Force                               bool // validators on few servers on a testnet/mainnet too (one server down can stop the chain)
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -75,7 +76,7 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) {
 		bad(w, "at least one genesis validator")
 		return
 	}
-	if why := spread(in.Validators); why != "" && !testProfile(in.Profile) {
+	if why := spread(in.Validators); why != "" && !testProfile(in.Profile) && !in.Force {
 		bad(w, why)
 		return
 	}
@@ -91,9 +92,9 @@ func (s *Server) createNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	out := newStream(w)
 	if why := spread(in.Validators); why != "" {
-		out.say("warning: %s (allowed on %s only)", why, in.Profile)
+		out.say("warning: %s", why)
 	}
-	out.end(s.create(r.Context(), out, k, in.Name, in.Profile, p.Profile, in.ChainID, in.Admin, p.Vars, in.Validators, in.Extra))
+	out.end(s.create(r.Context(), out, k, in.Name, in.Profile, p.Profile, in.ChainID, in.Admin, p.Vars, in.Validators, in.Extra, in.Force))
 }
 
 func hostsOf(e []extraNode) (h []string) {
@@ -104,10 +105,13 @@ func hostsOf(e []extraNode) (h []string) {
 }
 
 func (s *Server) create(ctx context.Context, out *stream, k *kind, ns, profile, genProfile, chainID, admin string,
-	vars map[string]string, validators []string, extra []extraNode) error {
+	vars map[string]string, validators []string, extra []extraNode, force bool) error {
 	out.say("namespace %s", ns)
-	if err := s.c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns,
-		Labels: map[string]string{"node-man.io/network": profile}}}); err != nil {
+	labels := map[string]string{"node-man.io/network": profile}
+	if force {
+		labels[spreadLabel] = "any"
+	}
+	if err := s.c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: labels}}); err != nil {
 		return err
 	}
 	// the generator
@@ -447,4 +451,15 @@ func (s *Server) adminKey(ctx context.Context, ns string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(sec.Data["admin.key"]))
+}
+
+// spreadLabel on a network's namespace: "any" when its validators may share servers (made so on
+// purpose: Force), like a devnet's.
+const spreadLabel = "node-man.io/spread"
+
+// spreadFree: the network's validators may sit on few servers (a devnet, or one made with Force).
+func (s *Server) spreadFree(ctx context.Context, ns string) bool {
+	var o corev1.Namespace
+	s.c.Get(ctx, client.ObjectKey{Name: ns}, &o)
+	return testProfile(o.Labels["node-man.io/network"]) || o.Labels[spreadLabel] == "any"
 }

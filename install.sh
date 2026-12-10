@@ -51,9 +51,22 @@ echo "memory ${mem} GB, free disk on /var ${disk} GB"
 wg=no; modprobe wireguard 2>/dev/null && wg=yes
 echo "wireguard in the kernel: $wg"
 fresh=yes
-if command -v k3s >/dev/null && systemctl is-active -q k3s; then
-  fresh=no; echo "k3s already runs here: $(k3s --version | head -1); kept"
-else
+if command -v k3s >/dev/null; then
+  # k3s from before: kept when it works, else (a failed install, say) removed when you agree
+  ok=no; echo "k3s is installed here: checking it works (up to a minute)"
+  for _ in $(seq 20); do grep -q " Ready" <<<"$(k3s kubectl get nodes 2>/dev/null)" && { ok=yes; break; }; sleep 3; done
+  if [ $ok = yes ]; then
+    fresh=no; echo "k3s already runs here: $(k3s --version | head -1); kept"
+  else
+    warn "k3s is installed here but does not work (an earlier install that failed?)"
+    confirm "Remove it and install fresh? Everything in that cluster is deleted" n || die "kept as it is. To remove it yourself: bash uninstall.sh"
+    /usr/local/bin/k3s-uninstall.sh >/dev/null 2>&1 || true
+    rm -rf /etc/rancher/k3s
+    systemctl disable --now node-man-public-ip.service 2>/dev/null || true
+    echo "removed"
+  fi
+fi
+if [ $fresh = yes ]; then
   busy=$(ss -ltnH '( sport = :80 or sport = :443 or sport = :6443 )' | awk '{print $4}' | tr '\n' ' ')
   [ -z "$busy" ] || die "ports in use: $busy (another web server or cluster?). Stop it first."
 fi
@@ -62,7 +75,11 @@ if [ $fresh = yes ]; then
   say "The cluster (k3s $K3S_VERSION)"
   pub=$(curl -fsS --max-time 5 https://api.ipify.org || true)
   ip=$(ask "This server's public IP" "${pub:-$(hostname -I | awk '{print $1}')}")
-  name=$(ask "Its name in the dashboard" "$(hostname -s | tr 'A-Z_' 'a-z-')")
+  name=$(ask "Its name in the dashboard (lowercase letters, digits, dashes)" "$(hostname -s)")
+  # a node name: lowercase, digits and dashes (k3s does not start with another; "NIRA Panel" hung the install)
+  name=$(tr "A-Z _." "a-z---" <<<"$name" | tr -cd "a-z0-9-" | sed "s/^-*//; s/-*$//" | cut -c1-63)
+  [ -n "$name" ] || die "no usable name"
+  echo "name: $name"
   san=$(ask "Extra name for the control plane, e.g. cp.example.org (empty: none)" "")
   mkdir -p /etc/rancher/k3s
   umask 077

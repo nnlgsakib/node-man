@@ -90,12 +90,17 @@ one server down takes at most one validator. In general n validators survive ⌊
 
 ### Quick install (one script)
 
-The release has `install.sh` and `install.ps1` next to `node-man.yaml`. Download the three into one
-folder, then run **one** of:
+On the server itself, as root (its provider's web console will do: nothing runs on your PC):
+
+```bash
+curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/install.sh | bash
+```
+
+Or from your PC: the release has `install.sh`, `install.ps1` and `node-man.yaml`; download them into
+one folder, then run **one** of:
 
 ```bash
 bash install.sh --ssh root@203.0.113.1         # from Linux or macOS: copies itself to the server, runs there
-bash install.sh                                # or on the server itself, as root (the files copied there)
 ```
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1 root@203.0.113.1   # from Windows (built-in OpenSSH)
@@ -104,7 +109,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 root@203.0.113.1   # from W
 It checks the server (root, systemd, amd64/arm64, memory, disk, ports 80/443/6443 free, WireGuard),
 installs what is missing (curl), then asks:
 
-1. the server's public IP and name, and an optional extra name for the control plane;
+1. the server's public IP and name (lowercase, digits, dashes: `NIRA Panel` becomes `nira-panel`), and an
+   optional extra name for the control plane;
 2. whether to copy the cluster backups to S3 or Cloudflare R2 (the secret is read hidden, kept in a root-only file);
 3. on ufw: whether to open SSH, HTTP/HTTPS and the cluster's own traffic;
 4. how to reach the dashboard:
@@ -119,7 +125,8 @@ setup token (section 4.2). The proxy is k3s's own Traefik: no nginx or other web
 Without a terminal, answers can be piped in: `printf '\n\n\nn\n2\n' | bash install.sh` (defaults, no
 backups, the server's IP).
 
-Then continue at section 4.2. The sections below do the same by hand.
+Then continue at section 4.2. The sections below do the same by hand. To start over:
+`uninstall.sh` (section 16).
 
 ### By hand
 
@@ -234,7 +241,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.3 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -371,7 +378,7 @@ touched. A wrong SSH address locks you out of SSH only: open it again here.
 | Name | also its namespace: `testnet`, `mainnet`, ... |
 | Chain ID | filled from the profile (`nira_9988992-1` for testnet); the number is the EVM chain ID wallets see. **Mainnet: enter your own** |
 | Admin wallet | gets the supply not reserved (Nira: about 70%, 357 million NIRA). **Create one**: node-man makes the key and keeps it in the cluster; download it after (Chain tab → Export → **Download admin wallet**, a text file with the private key: your wallet → Import account → Private key). **My wallet**: paste its address (or **From browser wallet**); its key never comes here. Mainnet: always your own wallet, a hardware one |
-| Genesis validators | one row per validator, with its server. Spread them: one per server |
+| Genesis validators | one row per validator, with its server. Spread them: one per server. With fewer servers (a single one, say), testnet and mainnet need **Create anyway** ticked: a server down then stops the chain; add servers and move validators later |
 | Other nodes | RPC and archive nodes (and full, seed), each with its server |
 
 **Create network**. The log shows each step: the namespace; the generator making the genesis and
@@ -716,13 +723,23 @@ CPU, memory and disk.
 
 ## 12. Upgrading node-man
 
+On the first server, as root:
+
 ```bash
-gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml --clobber
-ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
+curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash
+bash update.sh v0.5.3          # or a given release (the script from that release)
 ```
 
-The operator and dashboard restart at once (you log in again). Node pods follow through the
-rollout, one at a time, without stopping the chain.
+It shows the running and the new version, applies the release's `node-man.yaml` and waits for the
+operator and the dashboard; the dashboard is away for a few seconds (you log in again). Chain nodes,
+explorers and faucets keep running: an update restarts no node pod (it ends with the count, 0).
+Their supervisor (node-man's part in each node pod) moves to the new version at the node's next
+chain-software upgrade (section 10), which restarts it anyway. Settings, keys and the account stay:
+they are in Secrets.
+
+From a PC instead: `gh release download v0.5.3 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
+`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.3 an update restarted the node
+pods, one at a time, without stopping the chain.
 
 ---
 
@@ -809,8 +826,18 @@ The `Chain` and `Node` fields (for editing YAML directly) are in the [README](..
 
 ## 16. Removing everything
 
-1. Dashboard: delete each network (Manage tab).
-2. Each added server: `/usr/local/bin/k3s-agent-uninstall.sh`.
-3. The first server: `/usr/local/bin/k3s-uninstall.sh`.
+Back up the keys (6.2) of any network you may want again first: nothing is recoverable after.
 
-Back up the keys (6.2) of any network you may want again before step 1.
+On each server, added ones first, the first server last (it holds the cluster):
+
+```bash
+curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/uninstall.sh | bash
+```
+
+It says what the server is (the control plane or an added server) and the networks in the
+cluster, asks you to type `delete`, then removes k3s with every node, key and block on that
+server, node-man, the dashboard and their settings (the NAT address unit included). Firewall
+rules stay. The server is then fresh for `install.sh` again.
+
+A failed install (k3s that does not start) needs no uninstall: `install.sh` finds it and offers to
+remove it.

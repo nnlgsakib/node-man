@@ -424,9 +424,7 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 				hosts = append(hosts, x.Spec.Host)
 			}
 		}
-		var nsObj corev1.Namespace
-		s.c.Get(ctx, client.ObjectKey{Name: ns}, &nsObj)
-		if why := spread(hosts); why != "" && !testProfile(nsObj.Labels["node-man.io/network"]) {
+		if why := spread(hosts); why != "" && !s.spreadFree(ctx, ns) {
 			bad(w, why)
 			return
 		}

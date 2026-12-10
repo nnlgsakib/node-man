@@ -31,7 +31,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max,ignore-error=true
       - name: node-man.yaml
-        # a pinned image: a new release changes the node pods' template, so they roll (one at a time)
+        # a pinned image (node pods keep their supervisor until their next chain upgrade: helperImage)
         run: |
           img=ghcr.io/$GITHUB_REPOSITORY:${GITHUB_REF_NAME#v}
           { cat deploy/crds/*.yaml; echo ---; sed "s#ghcr.io/nnlgsakib/node-man:latest#$img#g" deploy/operator.yaml; echo ---; sed "s#ghcr.io/nnlgsakib/node-man:latest#$img#g" deploy/ui.yaml; } > node-man.yaml
@@ -42,5 +42,7 @@ jobs:
             node-man.yaml
             install.sh
             install.ps1
+            uninstall.sh
+            update.sh
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

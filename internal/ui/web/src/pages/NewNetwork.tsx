@@ -18,6 +18,7 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
   const [name, setName] = useState('testnet');
   const [chainId, setChainId] = useState('');
   const [admin, setAdmin] = useState('');
+  const [force, setForce] = useState(false); // validators on few servers, on purpose
   const [mine, setMine] = useState(false); // admin wallet: mine (an address given) or a new one node-man keeps
   const [vals, setVals] = useState<string[]>([]);
   const [extra, setExtra] = useState<{ Role: string; Host: string }[]>([]);
@@ -47,7 +48,7 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
   const go = async () => {
     setBusy(true); setErr(''); setLog('');
     try {
-      const last = await api.stream('POST', '/api/networks', { Name: name, Kind: k!.Name, Profile: profile, ChainID: chainId, Admin: mine ? admin : '', Validators: vals, Extra: extra }, setLog);
+      const last = await api.stream('POST', '/api/networks', { Name: name, Kind: k!.Name, Profile: profile, ChainID: chainId, Admin: mine ? admin : '', Validators: vals, Extra: extra, Force: force }, setLog);
       if (last === 'done') onMade();
     } catch (e) { setErr((e as Error).message); }
     setBusy(false);
@@ -119,7 +120,8 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
             <button className="btn" onClick={() => setVals([...vals, ready[vals.length % ready.length]?.Name ?? ''])}><Icon name="plus" />Add validator</button>
             <span className="note">{vals.length} validators: the chain keeps going with up to {Math.floor((vals.length - 1) / 3)} of them down.</span>
           </div>
-          {spread(vals) && <p className={profile === 'devnet' ? 'note' : 'error'}>{spread(vals)}{profile === 'devnet' ? ' Allowed on a devnet.' : ''}</p>}
+          {spread(vals) && <p className={profile === 'devnet' || force ? 'note' : 'error'}>{spread(vals)}{profile === 'devnet' ? ' Allowed on a devnet.' : ''}</p>}
+          {spread(vals) && profile !== 'devnet' && <label className="check"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} />Create anyway: I know one server down can stop this chain (add servers and move validators later)</label>}
         </div>
       </section>
       <section className="panel">
@@ -142,7 +144,7 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
       </section>
       {err && <p className="error">{err}</p>}
       <div className="row">
-        <button className="btn primary" disabled={busy || !name || !k || !vals.length || !adminOk} onClick={go}>Create network</button>
+        <button className="btn primary" disabled={busy || !name || !k || !vals.length || !adminOk || (!!spread(vals) && profile !== 'devnet' && !force)} onClick={go}>Create network</button>
         <a className="btn ghost" href="#/">Cancel</a>
       </div>
     </div>

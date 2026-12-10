@@ -48,18 +48,24 @@ No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 ## Install
 
 On a fresh Linux server, one script (k3s, node-man, the dashboard on your domain, the server's IP
-or an SSH tunnel; it checks the server and asks first; docs/guide.md, section 3):
+or an SSH tunnel; it checks the server and asks first; docs/guide.md, section 3). On the server, as
+root:
 
 ```bash
-gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml -p install.sh -p install.ps1
-bash install.sh --ssh root@203.0.113.1                                   # Linux, macOS
-powershell -ExecutionPolicy Bypass -File install.ps1 root@203.0.113.1    # Windows
+curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/install.sh | bash
 ```
+
+From a PC instead: `bash install.sh --ssh root@203.0.113.1` (Linux, macOS) or
+`powershell -ExecutionPolicy Bypass -File install.ps1 root@203.0.113.1` (Windows), with the release's
+`install.sh`, `install.ps1` and `node-man.yaml` in one folder. To remove everything from a server:
+`curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/uninstall.sh | bash`. To update
+node-man (chains, explorers and faucets keep running):
+`curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash`.
 
 On a cluster you have (pinned image; Releases below):
 
 ```bash
-gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.3 -R nnlgsakib/node-man -p node-man.yaml
 kubectl apply -f node-man.yaml
 ```
 

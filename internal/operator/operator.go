@@ -214,7 +214,7 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 		// stop every validator at once
 		sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.OnDeleteStatefulSetStrategyType}
 		img, _ := target(c, n)
-		sts.Spec.Template = r.pod(n, c, labels, ports, img)
+		sts.Spec.Template = r.pod(n, c, labels, ports, img, helperImage(sts, img, r.Image))
 		return controllerutil.SetControllerReference(n, sts, r.Scheme())
 	})
 	if err != nil {
@@ -223,7 +223,7 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 	return r.applyPolicy(ctx, n, c, labels)
 }
 
-func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, ports []v1.Port, img string) corev1.PodTemplateSpec {
+func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, ports []v1.Port, img, helper string) corev1.PodTemplateSpec {
 	grace := int64(60)
 	vols := []corev1.Volume{
 		{Name: "bin", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
@@ -266,7 +266,7 @@ func (r *Reconciler) pod(n *v1.Node, c *v1.Chain, labels map[string]string, port
 	spec := corev1.PodSpec{
 		TerminationGracePeriodSeconds: &grace,
 		SecurityContext:               &corev1.PodSecurityContext{FSGroup: c.Spec.FSGroup},
-		InitContainers: []corev1.Container{{Name: "node-man", Image: r.Image,
+		InitContainers: []corev1.Container{{Name: "node-man", Image: helper,
 			Args: []string{"install", "/out/node-man"}, VolumeMounts: []corev1.VolumeMount{{Name: "bin", MountPath: "/out"}}}},
 		Containers: []corev1.Container{main},
 		Volumes:    vols,
@@ -501,3 +501,28 @@ func (r *Reconciler) state(n *v1.Node, st *supervisor.State) (int64, error) {
 }
 
 func stringsReader(s string) *strings.Reader { return strings.NewReader(s) }
+
+// helperImage: the node-man image whose supervisor a node's pod runs. A node-man update alone does
+// not restart nodes: a running StatefulSet keeps its supervisor until the chain's own image changes
+// (an upgrade restarts the pod anyway); new StatefulSets take node-man's. So a supervisor must stay
+// compatible with the next operators (its API: /state, /hold, /release, /peers, /restart, /snapshot).
+func helperImage(sts *appsv1.StatefulSet, chainImage, own string) string {
+	if sts.CreationTimestamp.IsZero() {
+		return own
+	}
+	var helper, running string
+	for _, ct := range sts.Spec.Template.Spec.InitContainers {
+		if ct.Name == "node-man" {
+			helper = ct.Image
+		}
+	}
+	for _, ct := range sts.Spec.Template.Spec.Containers {
+		if ct.Name == "node" {
+			running = ct.Image
+		}
+	}
+	if helper == "" || running != chainImage {
+		return own
+	}
+	return helper
+}

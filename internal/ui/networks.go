@@ -381,9 +381,7 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 				hosts = append(hosts, x.Spec.Host)
 			}
 		}
-		var nsObj corev1.Namespace
-		s.c.Get(r.Context(), client.ObjectKey{Name: ns}, &nsObj)
-		if why := spread(hosts); why != "" && !testProfile(nsObj.Labels["node-man.io/network"]) {
+		if why := spread(hosts); why != "" && !s.spreadFree(r.Context(), ns) {
 			bad(w, why)
 			return
 		}

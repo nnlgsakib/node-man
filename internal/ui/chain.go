@@ -107,7 +107,7 @@ func (s *Server) chainInfo(r *http.Request) (map[string]any, *v1.Chain, *kind, e
 		return nil, nil, nil, err
 	}
 	out := map[string]any{"chainId": c.Spec.Vars["chainId"], "image": c.Spec.Image, "domain": c.Annotations[domainAnnot],
-		"publicP2P": k.Net.PublicP2P.Port != "", "import": slices.Sorted(maps.Keys(k.Net.Import)), "join": k.Join != "", "joinSteps": len(k.Net.Join.Tx) > 0, "spread": !testProfile(s.profileOf(ctx, ns)),
+		"publicP2P": k.Net.PublicP2P.Port != "", "import": slices.Sorted(maps.Keys(k.Net.Import)), "join": k.Join != "", "joinSteps": len(k.Net.Join.Tx) > 0, "spread": !s.spreadFree(ctx, ns),
 		"letsEncrypt": c.Annotations[leAnnot] != "false",
 		"admin":       c.Annotations[adminAnnot], "adminKept": s.adminKey(ctx, ns) != ""}
 	pub := []string{}
