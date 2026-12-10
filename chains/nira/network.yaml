@@ -7,6 +7,7 @@ generator:
   args: [--out, /out/net, --nodes, "{{.Validators}}", --docker, --profile, "{{.Profile}}", --chain-id, "{{.ChainID}}"]
   out: /out/net                     # where it writes (a fresh directory under /out, the shared volume)
   admin: --admin                    # with the admin address given; none: a new key (kept, below)
+  adminNote: "The admin wallet gets the supply not reserved: about 70% (357 million of 510 million NIRA). Its key controls those funds: on a mainnet, use a hardware wallet of yours."
   genesis: node0/config/genesis.json  # under out; node0, node1, ...: validator homes
   keep: [admin.key, node*/operator.key] # into Secret network-keys
 # Network profiles: the generator's profile, the default chain ID, Chain vars.

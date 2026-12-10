@@ -88,6 +88,41 @@ one server down takes at most one validator. In general n validators survive ⌊
 
 ## 3. The first server
 
+### Quick install (one script)
+
+The release has `install.sh` and `install.ps1` next to `node-man.yaml`. Download the three into one
+folder, then run **one** of:
+
+```bash
+bash install.sh --ssh root@203.0.113.1         # from Linux or macOS: copies itself to the server, runs there
+bash install.sh                                # or on the server itself, as root (the files copied there)
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 root@203.0.113.1   # from Windows (built-in OpenSSH)
+```
+
+It checks the server (root, systemd, amd64/arm64, memory, disk, ports 80/443/6443 free, WireGuard),
+installs what is missing (curl), then asks:
+
+1. the server's public IP and name, and an optional extra name for the control plane;
+2. whether to copy the cluster backups to S3 or Cloudflare R2 (the secret is read hidden, kept in a root-only file);
+3. on ufw: whether to open SSH, HTTP/HTTPS and the cluster's own traffic;
+4. how to reach the dashboard:
+   - **my domain**: HTTPS with Let's Encrypt (an A record to the server first; it checks DNS);
+   - **the server's IP**: HTTPS with a self-signed certificate (the browser warns once);
+   - **nothing public**: it prints an SSH tunnel command for your PC. Cloudflare Tunnel: set it later in
+     **Settings → Public access**.
+
+It installs k3s with the settings of section 3.2 (encrypted Secrets, WireGuard between servers,
+etcd snapshots), applies `node-man.yaml`, and ends with the dashboard's address and its one-time
+setup token (section 4.2). The proxy is k3s's own Traefik: no nginx or other web server is needed.
+Without a terminal, answers can be piped in: `printf '\n\n\nn\n2\n' | bash install.sh` (defaults, no
+backups, the server's IP).
+
+Then continue at section 4.2. The sections below do the same by hand.
+
+### By hand
+
 Commands below run **on your PC**; `vps1` stands for your first server (`root@203.0.113.1`, say).
 Replace `203.0.113.1` with its public IP everywhere.
 
@@ -199,7 +234,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.0 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -335,7 +370,7 @@ touched. A wrong SSH address locks you out of SSH only: open it again here.
 | Profile | `devnet` (fast blocks, short epochs), `testnet` (production settings), `mainnet` |
 | Name | also its namespace: `testnet`, `mainnet`, ... |
 | Chain ID | filled from the profile (`nira_9988992-1` for testnet); the number is the EVM chain ID wallets see. **Mainnet: enter your own** |
-| Admin address (optional) | your admin wallet `0x...`; empty: a new admin key is made and kept in the cluster |
+| Admin wallet | gets the supply not reserved (Nira: about 70%, 357 million NIRA). **Create one**: node-man makes the key and keeps it in the cluster; download it after (Chain tab → Export → **Download admin wallet**, a text file with the private key: your wallet → Import account → Private key). **My wallet**: paste its address (or **From browser wallet**); its key never comes here. Mainnet: always your own wallet, a hardware one |
 | Genesis validators | one row per validator, with its server. Spread them: one per server |
 | Other nodes | RPC and archive nodes (and full, seed), each with its server |
 
@@ -679,7 +714,7 @@ CPU, memory and disk.
 ## 12. Upgrading node-man
 
 ```bash
-gh release download v0.5.0 -R nnlgsakib/node-man -p node-man.yaml --clobber
+gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml --clobber
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ```
 

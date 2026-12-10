@@ -47,10 +47,19 @@ No liveness probe: restarts are the supervisor's decision, never Kubernetes'.
 
 ## Install
 
-From a release (pinned image; Releases below):
+On a fresh Linux server, one script (k3s, node-man, the dashboard on your domain, the server's IP
+or an SSH tunnel; it checks the server and asks first; docs/guide.md, section 3):
 
 ```bash
-gh release download v0.5.0 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml -p install.sh -p install.ps1
+bash install.sh --ssh root@203.0.113.1                                   # Linux, macOS
+powershell -ExecutionPolicy Bypass -File install.ps1 root@203.0.113.1    # Windows
+```
+
+On a cluster you have (pinned image; Releases below):
+
+```bash
+gh release download v0.5.1 -R nnlgsakib/node-man -p node-man.yaml
 kubectl apply -f node-man.yaml
 ```
 
@@ -208,7 +217,8 @@ app. From it:
 - **Servers**: add a VPS with its SSH password or key (used once, not stored; it installs the k3s
   agent and joins the cluster), see CPU, memory and disk (last hour), stop new nodes on one,
   remove an empty one.
-- **Networks**: create one (devnet, testnet, mainnet profile; genesis and keys made inside the
+- **Networks**: create one (devnet, testnet, mainnet profile; an admin wallet of yours, by address, or
+  a new one kept in the cluster and downloadable; genesis and keys made inside the
   cluster, never leaving it), with its validators spread over servers and its RPC and archive
   nodes; delete one (typed name).
 - **Nodes**: add in steps (role, server, setup per role, review); a new validator syncs, its

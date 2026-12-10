@@ -82,4 +82,4 @@ export interface Network {
   chain: { image: string; upgrades: Upgrade[] | null; endpoints: Endpoint[] | null;
     ingress: { className?: string; annotations?: Record<string, string> } | null; vars: Record<string, string> };
 }
-export interface Kind { Name: string; Roles: string[]; Profiles: Record<string, string>; Explorer: boolean; Image: string }
+export interface Kind { Name: string; Roles: string[]; Profiles: Record<string, string>; Explorer: boolean; Image: string; AdminNote?: string }

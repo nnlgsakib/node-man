@@ -18,6 +18,7 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
   const [name, setName] = useState('testnet');
   const [chainId, setChainId] = useState('');
   const [admin, setAdmin] = useState('');
+  const [mine, setMine] = useState(false); // admin wallet: mine (an address given) or a new one node-man keeps
   const [vals, setVals] = useState<string[]>([]);
   const [extra, setExtra] = useState<{ Role: string; Host: string }[]>([]);
   const [log, setLog] = useState('');
@@ -28,6 +29,13 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
 
   useEffect(() => { if (k && !kind) setKind(k.Name); }, [k, kind]);
   useEffect(() => { if (k) setChainId(k.Profiles[profile] ?? ''); }, [k, profile]);
+  useEffect(() => setMine(profile === 'mainnet'), [profile]);
+  const adminOk = !mine || /^0x[0-9a-fA-F]{40}$/.test(admin);
+  const eth = (window as { ethereum?: { request: (a: { method: string }) => Promise<string[]> } }).ethereum;
+  const fromWallet = async () => {
+    try { setAdmin((await eth!.request({ method: 'eth_requestAccounts' }))[0] ?? ''); }
+    catch (e) { setErr((e as Error).message); }
+  };
   useEffect(() => {
     if (ready.length && !vals.length) {
       const hosts = ready.map((s) => s.Name);
@@ -39,7 +47,7 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
   const go = async () => {
     setBusy(true); setErr(''); setLog('');
     try {
-      const last = await api.stream('POST', '/api/networks', { Name: name, Kind: k!.Name, Profile: profile, ChainID: chainId, Admin: admin, Validators: vals, Extra: extra }, setLog);
+      const last = await api.stream('POST', '/api/networks', { Name: name, Kind: k!.Name, Profile: profile, ChainID: chainId, Admin: mine ? admin : '', Validators: vals, Extra: extra }, setLog);
       if (last === 'done') onMade();
     } catch (e) { setErr((e as Error).message); }
     setBusy(false);
@@ -78,9 +86,20 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
               <span className="hint">Also its namespace; lowercase letters, digits, dashes</span></label>
             <label className="field">Chain ID<input className="mono" value={chainId} onChange={(e) => setChainId(e.target.value)} placeholder="nira_9988992-1" />
               <span className="hint">The number in it is the EVM chain ID wallets see</span></label>
-            <label className="field">Admin address (optional)<input className="mono" value={admin} onChange={(e) => setAdmin(e.target.value)} placeholder="0x…" />
-              <span className="hint">Empty: a new admin key, kept in the network's Secrets</span></label>
           </div>
+          <fieldset className="modes"><legend>Admin wallet{k?.AdminNote && <span className="muted">: {k.AdminNote}</span>}</legend>
+            <label className={'mode' + (!mine ? ' on' : '')}><input type="radio" checked={!mine} onChange={() => setMine(false)} />
+              <span><b>Create one</b><br /><span className="muted">node-man makes a new admin key and keeps it in the network's Secrets. Download it after (Chain tab: Export, Download admin wallet) and import it in a wallet.</span></span></label>
+            <label className={'mode' + (mine ? ' on' : '')}><input type="radio" checked={mine} onChange={() => setMine(true)} />
+              <span><b>My wallet</b><br /><span className="muted">Paste its address. Only the address: its key never comes here.</span></span></label>
+          </fieldset>
+          {mine && (
+            <div className="row">
+              <label className="field grow">Admin address<input className="mono" value={admin} onChange={(e) => setAdmin(e.target.value.trim())} placeholder="0x…" /></label>
+              {eth && <button className="btn" onClick={fromWallet}><Icon name="unlock" />From browser wallet</button>}
+            </div>
+          )}
+          {mine && admin && !adminOk && <p className="error">An address: 0x and 40 hex digits.</p>}
           {kinds.data && kinds.data.length > 1 && (
             <label className="field">Chain software<select value={kind} onChange={(e) => setKind(e.target.value)}>{kinds.data.map((x) => <option key={x.Name}>{x.Name}</option>)}</select></label>
           )}
@@ -123,7 +142,7 @@ export function NewNetwork({ onMade }: { onMade: () => void }) {
       </section>
       {err && <p className="error">{err}</p>}
       <div className="row">
-        <button className="btn primary" disabled={busy || !name || !k || !vals.length} onClick={go}>Create network</button>
+        <button className="btn primary" disabled={busy || !name || !k || !vals.length || !adminOk} onClick={go}>Create network</button>
         <a className="btn ghost" href="#/">Cancel</a>
       </div>
     </div>

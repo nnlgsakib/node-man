@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -107,7 +108,8 @@ func (s *Server) chainInfo(r *http.Request) (map[string]any, *v1.Chain, *kind, e
 	}
 	out := map[string]any{"chainId": c.Spec.Vars["chainId"], "image": c.Spec.Image, "domain": c.Annotations[domainAnnot],
 		"publicP2P": k.Net.PublicP2P.Port != "", "import": slices.Sorted(maps.Keys(k.Net.Import)), "join": k.Join != "", "joinSteps": len(k.Net.Join.Tx) > 0, "spread": !testProfile(s.profileOf(ctx, ns)),
-		"letsEncrypt": c.Annotations[leAnnot] != "false"}
+		"letsEncrypt": c.Annotations[leAnnot] != "false",
+		"admin":       c.Annotations[adminAnnot], "adminKept": c.Annotations[adminKeptAnnot] == "true"}
 	pub := []string{}
 	names := s.publishable(ctx, c)
 	for _, n := range names {
@@ -215,6 +217,17 @@ func (s *Server) exportKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(files) == 0 {
 		bad(w, "this network has no keys stored here")
+		return
+	}
+	if only := r.URL.Query().Get("only"); only != "" { // one key file, e.g. network-keys/admin.key: for a wallet's import
+		key, ok := files[only]
+		if !ok {
+			bad(w, only+" is not stored here")
+			return
+		}
+		log.Printf("key %s of %s exported to %s", only, ns, clientIP(r))
+		attachment(w, "text/plain", ns+"-"+path.Base(only))
+		w.Write(key)
 		return
 	}
 	b, err := tgz(files)

@@ -29,7 +29,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
       - name: node-man.yaml
         # a pinned image: a new release changes the node pods' template, so they roll (one at a time)
         run: |
@@ -38,6 +38,9 @@ jobs:
           grep -q "$img" node-man.yaml
       - uses: softprops/action-gh-release@v3
         with:
-          files: node-man.yaml
+          files: |
+            node-man.yaml
+            install.sh
+            install.ps1
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

@@ -13,6 +13,7 @@ interface Info {
   endpoints: { name: string; port: string; url: string }[];
   stateSync?: { every: number; role: string; rpc?: string; firstAt?: number; config?: string };
   join: boolean;
+  admin?: string; adminKept?: boolean;
 }
 
 export function Chain({ ns, net, onBootstrap }: { ns: string; net: Network; onBootstrap: () => void }) {
@@ -82,13 +83,14 @@ export function Chain({ ns, net, onBootstrap }: { ns: string; net: Network; onBo
 
       <Faucet ns={ns} domain={i.domain} />
       <p className="note">Domain and which services are public: the <a href={`#/n/${ns}/endpoints`}>Public endpoints</a> tab.</p>
-      <Exports ns={ns} net={net} />
+      <Exports ns={ns} net={net} admin={i.admin} kept={i.adminKept} />
     </div>
   );
 }
 
-function Exports({ ns, net }: { ns: string; net: Network }) {
+function Exports({ ns, net, admin, kept }: { ns: string; net: Network; admin?: string; kept?: boolean }) {
   const [keys, setKeys] = useState(false);
+  const [adminKey, setAdminKey] = useState(false);
   const [snap, setSnap] = useState('');
   const [ask, setAsk] = useState(false);
   const sources = net.nodes.filter((n) => n.Role !== 'validator');
@@ -100,6 +102,13 @@ function Exports({ ns, net }: { ns: string; net: Network }) {
           <button className="btn" onClick={() => setKeys(true)}><Icon name="unlock" />Download private keys</button>
           <span className="note">Validator homes, operator and admin keys. Asks for your password and code again.</span>
         </div>
+        {admin && (
+          <div className="row">
+            {kept && <button className="btn" onClick={() => setAdminKey(true)}><Icon name="unlock" />Download admin wallet</button>}
+            <span className="note">Admin wallet <code>{admin}</code>{kept
+              ? ': its private key as a text file. To use it: your wallet, Import account, Private key, paste the file\'s content.'
+              : ': yours, its key is not here.'}</span><Copy text={admin} />
+          </div>)}
         <div className="row">
           <select value={snap} onChange={(e) => setSnap(e.target.value)} aria-label="Node to copy" style={{ width: "auto", minWidth: 220 }}>
             <option value="">Chain data of…</option>
@@ -110,6 +119,7 @@ function Exports({ ns, net }: { ns: string; net: Network }) {
         <p className="note">A copy of a node's data, to start a node fast anywhere. Validators' data is never exported: it holds their signing state.</p>
       </div>
       {keys && <KeyExport path={`/api/networks/${ns}/keys`} file={`${ns}-keys.tar.gz`} onClose={() => setKeys(false)} />}
+      {adminKey && <KeyExport path={`/api/networks/${ns}/keys?only=network-keys/admin.key`} file={`${ns}-admin.key`} onClose={() => setAdminKey(false)} />}
       {ask && (
         <Confirm title={`Download ${snap}'s chain data`} action="Download" onClose={() => setAsk(false)}
           onDo={async () => { location.href = `/api/networks/${ns}/nodes/${snap}/snapshot`; }}>

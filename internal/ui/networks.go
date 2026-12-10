@@ -39,6 +39,7 @@ type kind struct {
 	Net      struct {
 		Generator struct {
 			Image, Out, Admin, Genesis string
+			AdminNote                  string `json:"adminNote"` // what the admin wallet gets, for the form
 			Args, Keep                 []string
 		}
 		Profiles map[string]struct {
@@ -99,11 +100,12 @@ func kindOf(c *v1.Chain) string {
 func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 	dirs, _ := fs.ReadDir(chains.FS, ".")
 	type out struct {
-		Name     string
-		Roles    []string
-		Profiles map[string]string // profile: default chain ID
-		Explorer bool
-		Image    string
+		Name      string
+		Roles     []string
+		Profiles  map[string]string // profile: default chain ID
+		Explorer  bool
+		Image     string
+		AdminNote string
 	}
 	var res []out
 	for _, d := range dirs {
@@ -115,7 +117,7 @@ func (s *Server) kinds(w http.ResponseWriter, r *http.Request) {
 			reply(w, nil, err)
 			return
 		}
-		o := out{Name: k.Name, Explorer: k.Explorer != "", Image: k.Chain.Spec.Image, Profiles: map[string]string{}}
+		o := out{Name: k.Name, Explorer: k.Explorer != "", Image: k.Chain.Spec.Image, AdminNote: k.Net.Generator.AdminNote, Profiles: map[string]string{}}
 		for r := range k.Chain.Spec.Roles {
 			o.Roles = append(o.Roles, r)
 		}
