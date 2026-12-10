@@ -616,7 +616,7 @@ Network → **Explorer**:
 | Address | `explorer.testnet.example.org` (A record → edge server). Its own name, never the dashboard's: the explorer would hide the dashboard |
 | Server | where its database and services run; best the archive node's server (it needs ~2 GB of memory) |
 | Title | shown in the explorer |
-| Version | nira-explorer release, `0.1.0` |
+| Version | nira-explorer release, `0.1.2` |
 | HTTPS port | empty (443) |
 | Certificate | Let's Encrypt |
 | Mark it as a test network | for devnet and testnet |
@@ -633,7 +633,7 @@ indexing where it stopped), and **Remove** (optionally with its database; indexi
 Network → **Software**.
 
 **New release that keeps consensus** (a patch): set **Image** to the new version
-(`ghcr.io/nnlgsakib/nirad:0.1.1`) → **Roll out**. Nodes restart one at a time: RPC and archive
+(`ghcr.io/nnlgsakib/nirad:0.2.1`) → **Roll out**. Nodes restart one at a time: RPC and archive
 first, validators last, each only while all others are healthy, at least a minute apart. With 4
 validators at most one is ever down; blocks keep coming. A node that is down pauses the rollout:
 fix it, or stop it for maintenance to let the rollout go on.

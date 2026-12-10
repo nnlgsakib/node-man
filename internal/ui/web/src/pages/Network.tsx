@@ -145,7 +145,7 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
   const [pausing, setPausing] = useState(false);
   const archive = net.nodes.find((n) => n.Role === 'archive');
   useEffect(() => {
-    if (ex.data && !f) setF({ Host: v.Host || '', Port: v.Port || '', Server: v.Server || archive?.Host || '', Version: v.Version || '0.1.0',
+    if (ex.data && !f) setF({ Host: v.Host || '', Port: v.Port || '', Server: v.Server || archive?.Host || '', Version: v.Version || '0.1.2',
       Title: v.Title || ns, Testnet: v.Testnet ?? !/main/.test(ns), CertResolver: ex.data.deployed ? (v.CertResolver || '') : 'letsencrypt' });
   }, [ex.data]); // eslint-disable-line
   if (!ex.data || !f) return <p className="muted">Loading…</p>;
@@ -202,7 +202,7 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
               <span className="hint">Runs the database and the explorer; best near the archive node</span></label>
             <label className="field">Title<input value={f.Title} onChange={set('Title')} /></label>
             <label className="field">Version<input value={f.Version} onChange={set('Version')} />
-              <span className="hint">nira-explorer release, e.g. 0.1.0</span></label>
+              <span className="hint">nira-explorer release, e.g. 0.1.2</span></label>
             <label className="field">HTTPS port<input value={f.Port} onChange={set('Port')} placeholder="443" /></label>
             <label className="field">Certificate<select value={f.CertResolver} onChange={set('CertResolver')}>
               <option value="letsencrypt">Let's Encrypt</option><option value="">Built-in (testing)</option></select></label>

@@ -2,7 +2,7 @@
 # nira-node): the genesis and the homes of the genesis validators go straight into Secrets, so the
 # keys never leave the cluster.
 generator:
-  image: ghcr.io/nnlgsakib/nira-gen:0.1.1
+  image: ghcr.io/nnlgsakib/nira-gen:0.2.0
   # templated: .Validators .Profile .ChainID
   args: [--out, /out/net, --nodes, "{{.Validators}}", --docker, --profile, "{{.Profile}}", --chain-id, "{{.ChainID}}"]
   out: /out/net                     # where it writes (a fresh directory under /out, the shared volume)
@@ -54,4 +54,4 @@ join:
   tx: [nirad, duty, register-tx, --operator, "{{.Operator}}", --home, "{{.Home}}", --chain-id, "{{.Vars.chainId}}"]
   rpc: evm                                     # EVM JSON-RPC: balance, checks, sending
   status: validatorStatus                      # probe field, there once registered
-  tool: ghcr.io/nnlgsakib/nira-gen:0.1.1       # has cast: a kept key's address, sending with it
+  tool: ghcr.io/nnlgsakib/nira-gen:0.2.0       # has cast: a kept key's address, sending with it

@@ -156,7 +156,7 @@ func (s *Server) deployExplorer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v.Version == "" {
-		v.Version = "0.1.0"
+		v.Version = "0.1.2"
 	}
 	if v.Title == "" {
 		v.Title = ns

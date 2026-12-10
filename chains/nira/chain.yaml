@@ -3,7 +3,7 @@ apiVersion: node-man.io/v1alpha1
 kind: Chain
 metadata: {name: nira}
 spec:
-  image: ghcr.io/nnlgsakib/nirad:0.1.0
+  image: ghcr.io/nnlgsakib/nirad:0.2.0
   home: /nira/home
   fsGroup: 10001
   vars: {chainId: nira_9988991-1, timeoutCommit: 1s}   # mainnet/testnet profile: 2s
