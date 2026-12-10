@@ -52,12 +52,17 @@ export function Dialog({ title, children, footer, onClose, wide }: {
   title: string; children: ReactNode; footer?: ReactNode; onClose: () => void; wide?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // once, on opening: onClose is a new function on every render of the caller (typing, polling),
+  // and focusing again then pulled the cursor out of the field
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && close.current();
     window.addEventListener('keydown', k);
-    ref.current?.querySelector<HTMLElement>('input,select,textarea,button')?.focus();
+    const d = ref.current;
+    (d?.querySelector<HTMLElement>('.body input,.body select,.body textarea') ?? d?.querySelector<HTMLElement>('footer button'))?.focus();
     return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
+  }, []);
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={'dialog' + (wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label={title} ref={ref}>

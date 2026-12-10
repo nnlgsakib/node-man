@@ -137,9 +137,28 @@ func (a *auth) limited(ip string) bool {
 	return len(keep) >= 5
 }
 
+// fail: one more wrong try. Tries while locked out do not count, else each one would restart
+// the 10 minutes and a right code could never get through.
 func (a *auth) fail(ip string) {
-	a.fails[ip] = append(a.fails[ip], time.Now())
+	if !a.limited(ip) {
+		a.fails[ip] = append(a.fails[ip], time.Now())
+	}
 	time.Sleep(time.Second)
+}
+
+// deny: the answer to a wrong password or code; while locked out, how long is left (every try
+// fails until then, right or wrong).
+func (a *auth) deny(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	locked := a.limited(clientIP(r))
+	f := a.fails[clientIP(r)] // pruned by limited: the oldest wrong try in the 10 minutes first
+	a.mu.Unlock()
+	if locked {
+		left := time.Until(f[0].Add(10 * time.Minute)).Round(time.Minute)
+		http.Error(w, fmt.Sprintf("5 wrong tries: locked for %v more (every try fails until then, right or wrong)", max(left, time.Minute)), http.StatusTooManyRequests)
+		return
+	}
+	http.Error(w, "wrong password or code (5 wrong tries lock it for 10 minutes)", http.StatusForbidden)
 }
 
 const cookieName = "node_man"
@@ -247,7 +266,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		a.fail(ip)
 		a.mu.Unlock()
-		http.Error(w, "wrong password or code (5 tries per 10 minutes)", http.StatusForbidden)
+		a.deny(w, r)
 		return
 	}
 	a.lastStep = step

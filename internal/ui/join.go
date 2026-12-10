@@ -525,7 +525,7 @@ func (s *Server) nodeKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.a.recheck(r, in.Password, in.Code) {
-		http.Error(w, "wrong password or code (5 tries per 10 minutes)", http.StatusForbidden)
+		s.a.deny(w, r)
 		return
 	}
 	ctx, ns, name := r.Context(), r.PathValue("ns"), r.PathValue("name")
@@ -600,7 +600,7 @@ func (s *Server) removeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.a.recheck(r, in.Password, in.Code) {
-		http.Error(w, "wrong password or code (5 tries per 10 minutes)", http.StatusForbidden)
+		s.a.deny(w, r)
 		return
 	}
 	ctx := r.Context()

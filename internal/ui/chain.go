@@ -194,7 +194,7 @@ func (s *Server) exportKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.a.recheck(r, in.Password, in.Code) {
-		http.Error(w, "wrong password or code (5 tries per 10 minutes)", http.StatusForbidden)
+		s.a.deny(w, r)
 		return
 	}
 	ns := r.PathValue("ns")
