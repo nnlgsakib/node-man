@@ -243,14 +243,17 @@ from the internet: anyone who opens the page controls every network and can take
 
 ### 4.3 Let servers join
 
-**Settings → Joining new servers**:
+Nothing to do: the first time you add a server, node-man finds how servers join on the control
+plane (its IP, port 6443, and its k3s join token, read on it) and keeps them in **Settings →
+Joining new servers**. The token stays in the cluster; the dashboard never shows it.
+
+Set them there by hand only when new servers must reach the control plane at another address
+(a private network or a load balancer):
 
 | Field | Value |
 |---|---|
 | Cluster address | `https://203.0.113.1:6443` |
 | Join token | the output of `ssh root@203.0.113.1 cat /var/lib/rancher/k3s/server/node-token` |
-
-Save. The token stays in the cluster; the dashboard never shows it again.
 
 ### 4.4 Tour
 
@@ -289,7 +292,7 @@ sync, and (ticked by default) sets up ufw on it.
 fingerprint), the k3s agent download and install, then `waiting for vps2 to join`,
 `vps2 is ready`, `done` (1–3 minutes). The server then appears in Overview and Servers.
 
-What happened on the server: k3s's agent was installed as the systemd service `k3s-agent`,
+What happened on the server: k3s's agent (the control plane's version) was installed as the systemd service `k3s-agent`,
 joined with the join token, using its public IP for the encrypted network. Time sync (timedatectl or
 chrony) is on: block times need correct clocks; a clock off by more than 2 s is alerted. To undo it there:
 `/usr/local/bin/k3s-agent-uninstall.sh`.

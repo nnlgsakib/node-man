@@ -30,10 +30,10 @@ export function Settings() {
       <section className="panel">
         <div className="phead"><h2>Joining new servers</h2></div>
         <div className="pbody">
-          <p className="muted">New servers join through your first server (the control plane). Both values come from it.</p>
-          <label className="field">Cluster address<input className="mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://203.0.113.1:6443" />
+          <p className="muted">New servers join through the control plane. Leave both empty: node-man finds them on it when you add a server (its IP, port 6443, and its join token) and keeps them here. Set them only when servers must use another address (a private network, a load balancer).</p>
+          <label className="field">Cluster address<input className="mono" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="found when adding a server" />
             <span className="hint">Its public IP, port 6443</span></label>
-          <label className="field">Join token<input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={hasToken ? 'Set (enter a new one to replace it)' : 'Not set'} autoComplete="off" />
+          <label className="field">Join token<input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={hasToken ? 'Set (enter a new one to replace it)' : 'found when adding a server'} autoComplete="off" />
             <span className="hint">On that server: <code>cat /var/lib/rancher/k3s/server/node-token</code></span></label>
           <div className="row">
             <button className="btn primary" onClick={() => api.put('/api/settings', { ServerURL: url, JoinToken: token })

@@ -239,9 +239,9 @@ func (s *Server) addServer(w http.ResponseWriter, r *http.Request) {
 		bad(w, "name: "+strings.Join(errs, ", "))
 		return
 	}
-	url, token := s.a.get("serverURL"), s.a.get("joinToken")
-	if url == "" || token == "" {
-		bad(w, "set the cluster address and join token in Settings first")
+	url, token, err := s.joinConfig(r.Context())
+	if err != nil {
+		bad(w, "how new servers join: "+err.Error()+". Set the cluster address and join token in Settings")
 		return
 	}
 	if in.Port == 0 {
@@ -286,7 +286,7 @@ func (s *Server) install(ctx context.Context, out *stream, name, host, user, pas
 		return err
 	}
 	defer cl.Close()
-	script := installScript(url, token, name, publicIP, port, firewall)
+	script := installScript(url, token, s.k3sVersion(ctx), name, publicIP, port, firewall)
 	cmd := "sh -c \"$(echo " + base64.StdEncoding.EncodeToString([]byte(script)) + " | base64 -d)\""
 	sess, err := cl.NewSession()
 	if err != nil {
@@ -346,7 +346,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 // clocks. With firewall, ufw lets in only SSH, HTTPS, chain p2p, the cluster's WireGuard, the
 // kubelet from the control plane, and pod/service traffic; forwarding stays open (it is the
 // cluster's own traffic, filtered by its network policies).
-func installScript(url, token, name, publicIP string, sshPort int, firewall bool) string {
+func installScript(url, token, version, name, publicIP string, sshPort int, firewall bool) string {
 	cp := strings.TrimPrefix(strings.TrimPrefix(url, "https://"), "http://")
 	if h, _, err := net.SplitHostPort(cp); err == nil {
 		cp = h
@@ -355,7 +355,7 @@ func installScript(url, token, name, publicIP string, sshPort int, firewall bool
 		"command -v curl >/dev/null || (apt-get update -qq && apt-get install -y -qq curl) || (dnf install -y curl)\n" +
 		"echo 'time sync'\n" +
 		"timedatectl set-ntp true 2>/dev/null || { (apt-get install -y -qq chrony || dnf install -y chrony) && (systemctl enable --now chrony 2>/dev/null || systemctl enable --now chronyd); } || echo 'warning: could not turn on time sync'\n" +
-		fmt.Sprintf("curl -sfL https://get.k3s.io | K3S_URL=%q K3S_TOKEN=%q sh -s - agent --node-name %q --node-external-ip %q\n", url, token, name, publicIP)
+		fmt.Sprintf("curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=%q K3S_URL=%q K3S_TOKEN=%q sh -s - agent --node-name %q --node-external-ip %q\n", version, url, token, name, publicIP)
 	if firewall {
 		s += "echo 'firewall (ufw)'\n" +
 			"command -v ufw >/dev/null || apt-get install -y -qq ufw\n" +
@@ -488,4 +488,56 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 		s.c.Delete(ctx, &p, force)
 	}
 	reply(w, "ok", nil)
+}
+
+// joinConfig: how a new server joins: Settings, else found on the control plane (its address,
+// port 6443, and its k3s join token, read on it) and kept in Settings for next time.
+func (s *Server) joinConfig(ctx context.Context) (url, token string, err error) {
+	url, token = s.a.get("serverURL"), s.a.get("joinToken")
+	if url != "" && token != "" {
+		return url, token, nil
+	}
+	var nl corev1.NodeList
+	if err := s.c.List(ctx, &nl, client.HasLabels{"node-role.kubernetes.io/control-plane"}); err != nil {
+		return "", "", err
+	}
+	cp := ""
+	for _, n := range nl.Items {
+		for _, c := range n.Status.Conditions {
+			if c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue && cp == "" {
+				cp = n.Name
+			}
+		}
+	}
+	if cp == "" {
+		return "", "", fmt.Errorf("no control-plane server is up")
+	}
+	if url == "" {
+		ip := s.serverIP(ctx, cp)
+		if ip == "" {
+			return "", "", fmt.Errorf("no address for %s", cp)
+		}
+		url = "https://" + net.JoinHostPort(ip, "6443")
+	}
+	if token == "" {
+		out, err := s.runOnServer(ctx, cp, "cat /var/lib/rancher/k3s/server/node-token")
+		token = strings.TrimSpace(out)
+		if err != nil || token == "" || strings.ContainsAny(token, " \n") {
+			return "", "", fmt.Errorf("reading the join token on %s: %v %.100s", cp, err, out)
+		}
+	}
+	s.a.mu.Lock()
+	defer s.a.mu.Unlock()
+	return url, token, s.a.save(ctx, map[string][]byte{"serverURL": []byte(url), "joinToken": []byte(token)})
+}
+
+// k3sVersion: the control plane's, for a new server (an agent newer than its server is not
+// supported); empty: the latest.
+func (s *Server) k3sVersion(ctx context.Context) string {
+	var nl corev1.NodeList
+	s.c.List(ctx, &nl, client.HasLabels{"node-role.kubernetes.io/control-plane"})
+	for _, n := range nl.Items {
+		return n.Status.NodeInfo.KubeletVersion
+	}
+	return ""
 }
