@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, mode as ui } from '../api';
 import { Status } from '../ui';
 
 export function Settings() {
@@ -170,11 +170,11 @@ function Storage() {
   );
 }
 
-interface Edge { mode: string; port: number; cloudflare: { connected: boolean; tunnel: string; zones: string[] | null; error: string } }
+interface Edge { mode: string; port: number; ip: boolean; ipAddr: string; cloudflare: { connected: boolean; tunnel: string; zones: string[] | null; error: string } }
 
 const modes = [
   { id: 'domain', name: 'Your domain', text: "DNS A records point at the edge server; HTTPS with Let's Encrypt. Needs a public IP and ports 80 and 443 open." },
-  { id: 'cloudflare', name: 'Cloudflare Tunnel', text: "Everything reaches the cluster through Cloudflare. No open ports, no public IP needed; Cloudflare holds the certificates and the DNS records." },
+  { id: 'cloudflare', name: 'Cloudflare Tunnel', text: "Everything reaches the cluster through Cloudflare. No open ports (only this dashboard on the IP while the switch below is on), no public IP needed; Cloudflare holds the certificates and the DNS records." },
   { id: 'test', name: 'Test names', text: 'Plain HTTP for names without DNS: <network>.localhost on this machine, <network>.<ip>.sslip.io on your LAN. No certificates.' },
 ];
 
@@ -234,6 +234,9 @@ export function PublicAccess() {
             </div>
             <p className="note">Names are one level under your domain, so Cloudflare's free certificate covers them: network domain <code>testnet.example.org</code> gives <code>rpc-testnet.example.org</code>. Protect this dashboard with Cloudflare Access (Zero Trust, Access, Applications).</p>
           </div>)}
+        {!ui.noLogin && <label className="check"><input type="checkbox" checked={e.ip} disabled={busy}
+          onChange={(x) => run(() => api.put('/api/settings/edge/ip', { On: x.target.checked }), x.target.checked ? 'The dashboard answers on the IP again' : 'The dashboard is off the IP: use its address')} />
+          Dashboard also on the server's IP{e.ipAddr && <> (<code>https://{e.ipAddr.split(', ')[0]}</code>)</>}: works even when names or Cloudflare do not. Only the dashboard: networks stay on their names.</label>}
         <div className="row">
           <button className="btn primary" disabled={busy || (mode === e.mode && (mode !== 'test' || Number(port) === (e.port || 80))) || (mode === 'cloudflare' && !cf.connected)}
             onClick={() => run(() => api.put('/api/settings/edge', { Mode: mode, Port: Number(port) || 0 }), 'Saved. Every public name is made again for it.')}>Use this</button>

@@ -241,7 +241,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.5 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.6 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -355,7 +355,7 @@ at once (a short privileged task on it) and kept over reboots (`node-man-firewal
 
 | Toggle | Ports |
 |---|---|
-| Web | 80, 443: close on servers that are not the edge, and everywhere behind Cloudflare Tunnel |
+| Web | 80, 443: close on servers that are not the edge; behind Cloudflare Tunnel, the edge's 443 serves only the dashboard on the IP (Public access) |
 | Chain p2p | 26656–26755: bootstrap nodes and relays on this server |
 | SSH only from one address | 22 (or your port) from one IPv4 address or range; over IPv6 closed |
 
@@ -624,10 +624,11 @@ dashboard address) reaches the cluster. Changing it makes them all again.
    proxied CNAME for each name (`→ <tunnel>.cfargotunnel.com`; an A record it made earlier for
    the edge server is replaced), and hides Traefik from the servers' own ports (80/443 closed;
    only `cloudflared` reaches it). Every 2 minutes it checks again.
-   First set **Settings → Dashboard address** to a name under your Cloudflare domain
-   (`dashboard.example.org`): node-man refuses the switch otherwise, since the dashboard would
-   lose its way in. Without an address, reach it with
-   `kubectl -n node-man port-forward svc/node-man-ui 8080:80` (http://localhost:8080).
+   The dashboard itself stays on the edge server's IP (`https://<IP>`, a self-made certificate: the
+   browser warns) until you untick **Settings → Public access → Dashboard also on the
+   server's IP**; only the dashboard answers there, the networks' names stay tunnel-only. To
+   untick it, first set **Settings → Dashboard address** to a name under your Cloudflare domain
+   (`dashboard.example.org`), or the dashboard would lose its way in.
 4. Names stay one level under your Cloudflare domain, so the free certificate covers them:
    network domain `testnet.example.org` → `rpc-testnet.example.org`,
    `explorer-testnet.example.org`. A domain equal to the zone gives `rpc.example.org`.
@@ -727,7 +728,7 @@ On the first server, as root:
 
 ```bash
 curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash
-bash update.sh v0.5.5          # or a given release (the script from that release)
+bash update.sh v0.5.6          # or a given release (the script from that release)
 ```
 
 It shows the running and the new version, applies the release's `node-man.yaml` and waits for the
@@ -737,8 +738,8 @@ Their supervisor (node-man's part in each node pod) moves to the new version at 
 chain-software upgrade (section 10), which restarts it anyway. Settings, keys and the account stay:
 they are in Secrets.
 
-From a PC instead: `gh release download v0.5.5 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
-`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.5 an update restarted the node
+From a PC instead: `gh release download v0.5.6 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
+`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.6 an update restarted the node
 pods, one at a time, without stopping the chain.
 
 ---

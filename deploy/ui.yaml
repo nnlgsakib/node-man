@@ -24,6 +24,8 @@ spec:
     metadata: {labels: {app: node-man-ui}}
     spec:
       serviceAccountName: node-man-ui
+      # near the edge (Traefik's server): in Cloudflare mode its IP reaches the dashboard here (externalTrafficPolicy Local)
+      affinity: {nodeAffinity: {preferredDuringSchedulingIgnoredDuringExecution: [{weight: 100, preference: {matchExpressions: [{key: svccontroller.k3s.cattle.io/enablelb, operator: In, values: ["true"]}]}}]}}
       containers:
         - name: ui
           image: ghcr.io/nnlgsakib/node-man:latest
@@ -32,7 +34,7 @@ spec:
             - {name: NODE_MAN_IMAGE, value: ghcr.io/nnlgsakib/node-man:latest}   # runs the network generator's loader
             - {name: POD_NAMESPACE, valueFrom: {fieldRef: {fieldPath: metadata.namespace}}}
             # - {name: NODE_MAN_UI_NO_LOGIN, value: "1"}   # test clusters only: no login, no password re-checks
-          ports: [{name: http, containerPort: 8080}]
+          ports: [{name: http, containerPort: 8080}, {name: https-ip, containerPort: 8443}]   # 8443: the dashboard on the IP in Cloudflare mode
           readinessProbe: {httpGet: {path: /api/state, port: 8080}}
           resources: {requests: {cpu: 20m, memory: 64Mi}}
 ---

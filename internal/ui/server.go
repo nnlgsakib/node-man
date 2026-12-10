@@ -113,6 +113,7 @@ func Run(ctx context.Context) error {
 		"PUT /api/settings/dashboard":                          s.setDashboardHost,
 		"GET /api/settings/edge":                               s.getEdge,
 		"PUT /api/settings/edge":                               s.setEdge,
+		"PUT /api/settings/edge/ip":                            s.setIPAccess,
 		"GET /api/settings/edge/suggest":                       s.suggest,
 		"PUT /api/settings/edge/cloudflare":                    s.connectCloudflare,
 		"DELETE /api/settings/edge/cloudflare":                 s.disconnectCloudflare,
@@ -148,6 +149,18 @@ func Run(ctx context.Context) error {
 	})
 	srv := &http.Server{Addr: ":8080", Handler: headers(mux), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); srv.Close() }()
+	if !s.a.open { // the dashboard on the server's IP in Cloudflare mode (ipAccess)
+		go func() {
+			if err := serveIP(ctx, headers(mux)); err != nil {
+				log.Printf("https on :%d: %v", ipPort, err)
+			}
+		}()
+		go func() {
+			if err := s.ipAccess(ctx); err != nil {
+				log.Printf("dashboard on the IP: %v", err)
+			}
+		}()
+	}
 	log.Printf("dashboard on :8080")
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		return err

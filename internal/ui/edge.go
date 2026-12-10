@@ -3,12 +3,14 @@ package ui
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,7 +29,8 @@ const edgeMap = "node-man-edge"
 
 type edgeConf struct {
 	Mode string
-	Port int // test: the public HTTP port of the edge
+	Port int  // test: the public HTTP port of the edge
+	NoIP bool // the dashboard not on the edge server's IP (ConfigMap ip: off)
 }
 
 func (e edgeConf) plain() bool { return e.Mode == "test" }
@@ -71,6 +74,7 @@ func (s *Server) edge(ctx context.Context) edgeConf {
 			e.Mode = m
 		}
 		e.Port, _ = strconv.Atoi(cm.Data["port"])
+		e.NoIP = cm.Data["ip"] == "off"
 	}
 	return e
 }
@@ -83,7 +87,7 @@ func (s *Server) endpointURL(ctx context.Context, e v1.Endpoint) string {
 func (s *Server) getEdge(w http.ResponseWriter, r *http.Request) {
 	e := s.edge(r.Context())
 	cf, _ := s.cloudflare(r.Context())
-	reply(w, map[string]any{"mode": e.Mode, "port": e.Port, "cloudflare": cf.status()}, nil)
+	reply(w, map[string]any{"mode": e.Mode, "port": e.Port, "ip": !e.NoIP && !s.a.open, "ipAddr": strings.Join(s.edgeIPs(r.Context()), ", "), "cloudflare": cf.status()}, nil)
 }
 
 // setEdge: change the mode; every network's domain, explorer, faucet and the dashboard address are
@@ -129,7 +133,10 @@ func (s *Server) setEdge(w http.ResponseWriter, r *http.Request) {
 		cm.Data = data
 		err = s.c.Create(ctx, cm)
 	case err == nil:
-		cm.Data = data
+		if cm.Data == nil {
+			cm.Data = map[string]string{}
+		}
+		maps.Copy(cm.Data, data) // the ip setting stays
 		err = s.c.Update(ctx, cm)
 	}
 	if err != nil {
@@ -137,6 +144,85 @@ func (s *Server) setEdge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, "ok", s.reapplyAll(ctx))
+}
+
+// setIPAccess: the dashboard on the edge server's IP too (https://<IP>), or not. Off only once
+// it has an address: the IP is its only one before.
+func (s *Server) setIPAccess(w http.ResponseWriter, r *http.Request) {
+	var in struct{ On bool }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ctx := r.Context()
+	if !in.On && s.dashboardHost(ctx) == "" {
+		bad(w, "the IP is this dashboard's only address: set Dashboard address first")
+		return
+	}
+	v := map[bool]string{true: "on", false: "off"}[in.On]
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: s.ns, Name: edgeMap}, Data: map[string]string{"ip": v}}
+	err := s.c.Get(ctx, client.ObjectKeyFromObject(cm), cm)
+	switch {
+	case apierrors.IsNotFound(err):
+		err = s.c.Create(ctx, cm)
+	case err == nil:
+		if cm.Data == nil {
+			cm.Data = map[string]string{}
+		}
+		cm.Data["ip"] = v
+		err = s.c.Update(ctx, cm)
+	}
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	reply(w, "ok", s.ipAccess(ctx))
+}
+
+// ipAccess: the dashboard on the edge server's IP, whatever the mode: Ingress node-man-ui-ip (any
+// host) on Traefik; in Cloudflare mode, where Traefik is closed to the outside (the networks'
+// names are tunnel-only), Service node-man-ui-ip on port 443 to the dashboard's own HTTPS (:8443),
+// the dashboard alone. Never for a dashboard without login.
+func (s *Server) ipAccess(ctx context.Context) error {
+	e := s.edge(ctx)
+	on := !e.NoIP && !s.a.open
+	meta := metav1.ObjectMeta{Name: "node-man-ui-ip", Namespace: s.ns}
+	ing, svc := &networkingv1.Ingress{ObjectMeta: meta}, &corev1.Service{ObjectMeta: meta}
+	if !on || e.Mode == "cloudflare" {
+		if err := client.IgnoreNotFound(s.c.Delete(ctx, ing)); err != nil {
+			return err
+		}
+	}
+	if !on || e.Mode != "cloudflare" {
+		if err := client.IgnoreNotFound(s.c.Delete(ctx, svc)); err != nil {
+			return err
+		}
+	}
+	if !on {
+		return nil
+	}
+	var u *unstructured.Unstructured
+	if e.Mode == "cloudflare" {
+		u = &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Service", "metadata": map[string]any{"name": meta.Name, "namespace": s.ns},
+			"spec": map[string]any{"type": "LoadBalancer", "externalTrafficPolicy": "Local", // the client's own address: login limits
+				"selector": map[string]any{"app": "node-man-ui"},
+				"ports":    []any{map[string]any{"name": "https", "port": int64(443), "targetPort": int64(ipPort)}}},
+		}}
+	} else {
+		ann := map[string]string{}
+		e.annotate(ann, false)
+		a := map[string]any{}
+		for k, v := range ann {
+			a[k] = v
+		}
+		u = &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
+			"metadata": map[string]any{"name": meta.Name, "namespace": s.ns, "annotations": a},
+			"spec": map[string]any{"rules": []any{map[string]any{"http": map[string]any{"paths": []any{map[string]any{
+				"path": "/", "pathType": "Prefix", "backend": map[string]any{"service": map[string]any{"name": "node-man-ui", "port": map[string]any{"number": int64(80)}}}}}}}}},
+		}}
+	}
+	return s.c.Patch(ctx, u, client.Apply, client.FieldOwner("node-man-ui"), client.ForceOwnership)
 }
 
 // reapplyAll makes every public name again for the current mode.
@@ -158,6 +244,9 @@ func (s *Server) reapplyAll(ctx context.Context) error {
 		if err := s.applyDashboardHost(ctx, h); err != nil {
 			return err
 		}
+	}
+	if err := s.ipAccess(ctx); err != nil {
+		return err
 	}
 	return s.syncTunnel(ctx)
 }
