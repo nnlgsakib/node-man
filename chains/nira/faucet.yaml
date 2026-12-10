@@ -1,8 +1,11 @@
-# Faucet: test coins for anyone (chainflag/eth-faucet), on its own HTTPS host. It pays from its own
-# key (Secret faucet, made once by the dashboard: send coins to its address to fund it). One payout
+# Faucet: test coins for anyone (nira-faucet: chainflag/eth-faucet with a Nira page; nira-explorer
+# repo, faucet/), on its own HTTPS host. It pays from its own
+# key (Secret faucet: made once by the dashboard, a pasted funded key or the admin wallet; send coins
+# to its address to fund it). One payout
 # per address and per IP every .Minutes. Values: .Host .Server .Provider .Amount .Minutes .Symbol
 # .Name .CaptchaSite (the secret: Secret faucet, HCAPTCHA_SECRET) .CertResolver .Namespace .ProxyCount
-# .Plain (plain HTTP) .Private (not published: no public router)
+# .Plain (plain HTTP) .Private (not published: no public router) .Explorer .RPC (public URLs for the
+# page) .KeySum (a hash of its key: the pod restarts when it changes)
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: faucet}
@@ -10,7 +13,7 @@ spec:
   replicas: 1
   selector: {matchLabels: {app: faucet}}
   template:
-    metadata: {labels: {app: faucet}}
+    metadata: {labels: {app: faucet}, annotations: {node-man.io/key: "{{.KeySum}}"}}
     spec:
       {{- if .Server}}
       nodeSelector: {kubernetes.io/hostname: "{{.Server}}"}
@@ -18,7 +21,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 65534}
       containers:
         - name: faucet
-          image: chainflag/eth-faucet:1.2.1
+          image: ghcr.io/nnlgsakib/nira-faucet:0.1.3
           args:
             - -httpport=8080
             - -proxycount={{or .ProxyCount 1}}   # proxies adding X-Forwarded-For: Traefik (and Cloudflare)
@@ -26,6 +29,12 @@ spec:
             - -faucet.minutes={{.Minutes}}
             - -faucet.name={{.Name}}
             - -faucet.symbol={{.Symbol}}
+            {{- if .Explorer}}
+            - -faucet.explorer={{.Explorer}}
+            {{- end}}
+            {{- if .RPC}}
+            - -faucet.rpc={{.RPC}}
+            {{- end}}
             {{- if .CaptchaSite}}
             - -hcaptcha.sitekey={{.CaptchaSite}}
             - -hcaptcha.secret=$(HCAPTCHA_SECRET)

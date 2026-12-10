@@ -145,7 +145,7 @@ func (s *Server) create(ctx context.Context, out *stream, k *kind, ns, profile, 
 	ann := map[string]string{kindAnnotation: k.Name}
 	if admin == "" {
 		if m := adminRe.FindStringSubmatch(genOut); m != nil {
-			admin, ann[adminKeptAnnot] = m[1], "true"
+			admin = m[1]
 			out.say("admin wallet %s: new, kept in Secret network-keys (Chain tab: Export, Download admin wallet)", admin)
 		}
 	} else {
@@ -279,8 +279,7 @@ func (s *Server) jobState(ctx context.Context, ns string) (string, bool) {
 }
 
 const (
-	adminAnnot     = "node-man.io/admin"      // the admin wallet's address
-	adminKeptAnnot = "node-man.io/admin-kept" // its key is in Secret network-keys (made by the generator)
+	adminAnnot = "node-man.io/admin" // the admin wallet's address
 )
 
 // adminRe: the admin address in the generator's output (its JSON summary: "admin": "0x...").
@@ -439,3 +438,13 @@ func spread(hosts []string) string {
 
 // testProfile: networks where an unsafe validator spread is only a warning.
 func testProfile(p string) bool { return p == "devnet" }
+
+// adminKey: the network's admin key when node-man made and keeps it (Secret network-keys; none when
+// the network was given an admin address), hex.
+func (s *Server) adminKey(ctx context.Context, ns string) string {
+	var sec corev1.Secret
+	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "network-keys"}, &sec) != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(sec.Data["admin.key"]))
+}

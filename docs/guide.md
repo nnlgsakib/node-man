@@ -450,10 +450,13 @@ starts from a recent state in minutes.
 
 **Faucet.** **Set up faucet**: an address (`faucet.<domain>`, with a DNS A record to the edge
 server), coins per request (1) and the wait between requests per address and per IP (a day). It
-runs `chainflag/eth-faucet` and pays from a key of its own: send coins to the account it shows
-(from the admin account, say). Below 10 payouts left it shows red. For a public testnet add an
-hCaptcha site key and secret (free at hcaptcha.com), or scripts drain it. **Remove** keeps its key
-and coins.
+runs `nira-faucet` (a Nira page: the wallet's address in one click, the network added to the
+wallet, each payout linked to the explorer). **Pays from**: a new key (node-man makes it; send coins
+to the account it shows), **my funded key** (a private key holding coins, pasted), or **the admin
+wallet** when node-man made and keeps it. The admin wallet puts the whole admin balance in a public
+service: prefer a new key sent only what it should give out. Below 10 payouts left it shows red. For
+a public testnet add an hCaptcha site key and secret (free at hcaptcha.com), or scripts drain it.
+**Remove** keeps its key and coins.
 
 ### 6.4 Delete one
 

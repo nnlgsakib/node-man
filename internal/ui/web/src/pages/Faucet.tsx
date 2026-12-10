@@ -6,7 +6,7 @@ import { Confirm, Copy, Icon, Status, usePoll } from '../ui';
 // sending coins to the address shown.
 
 interface FaucetInfo {
-  deployed: boolean; available?: boolean; ready?: boolean; url?: string; account?: string; balance?: number;
+  deployed: boolean; available?: boolean; ready?: boolean; url?: string; account?: string; balance?: number; adminWallet?: boolean;
   values?: { Host: string; Amount: number; Minutes: number; Symbol: string; CaptchaSite: string };
 }
 
@@ -14,12 +14,12 @@ export function Faucet({ ns, domain }: { ns: string; domain: string }) {
   const f = usePoll<FaucetInfo>(`/api/networks/${ns}/faucet`, 15000);
   const d = f.data;
   const v = d?.values;
-  const [form, setForm] = useState<{ Host: string; Amount: string; Minutes: string; CaptchaSite: string; CaptchaSecret: string } | null>(null);
+  const [form, setForm] = useState<{ Host: string; Amount: string; Minutes: string; CaptchaSite: string; CaptchaSecret: string; Wallet: string; Key: string } | null>(null);
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false);
   if (!d || (!d.deployed && !d.available)) return null;
-  const edit = () => setForm({ Host: v?.Host ?? (domain ? `faucet.${domain}` : ''), Amount: String(v?.Amount ?? 1), Minutes: String(v?.Minutes ?? 1440), CaptchaSite: v?.CaptchaSite ?? '', CaptchaSecret: '' });
+  const edit = () => setForm({ Host: v?.Host ?? (domain ? `faucet.${domain}` : ''), Amount: String(v?.Amount ?? 1), Minutes: String(v?.Minutes ?? 1440), CaptchaSite: v?.CaptchaSite ?? '', CaptchaSecret: '', Wallet: 'new', Key: '' });
   const save = async () => {
     if (!form) return;
     setBusy(true); setMsg('');
@@ -63,8 +63,19 @@ export function Faucet({ ns, domain }: { ns: string; domain: string }) {
             <label className="field">hCaptcha secret<input type="password" value={form.CaptchaSecret} onChange={set('CaptchaSecret')} autoComplete="off" placeholder={v?.CaptchaSite ? 'Set (enter a new one to replace it)' : 'Optional'} />
               <span className="hint">Free at hcaptcha.com</span></label>
           </div>
+          <fieldset className="modes"><legend>Pays from</legend>
+            <label className={'mode' + (form.Wallet === 'new' ? ' on' : '')}><input type="radio" checked={form.Wallet === 'new'} onChange={() => setForm({ ...form, Wallet: 'new' })} />
+              <span><b>{d.deployed ? 'Its current key' : 'A new key'}</b><br /><span className="muted">{d.deployed ? 'No change.' : 'node-man makes one; send coins to its address after.'}</span></span></label>
+            <label className={'mode' + (form.Wallet === 'key' ? ' on' : '')}><input type="radio" checked={form.Wallet === 'key'} onChange={() => setForm({ ...form, Wallet: 'key' })} />
+              <span><b>My funded key</b><br /><span className="muted">A private key that holds coins already, pasted here.</span></span></label>
+            {d.adminWallet && <label className={'mode' + (form.Wallet === 'admin' ? ' on' : '')}><input type="radio" checked={form.Wallet === 'admin'} onChange={() => setForm({ ...form, Wallet: 'admin' })} />
+              <span><b>The admin wallet</b><br /><span className="muted">The network's admin key, kept here since the network was made.</span></span></label>}
+          </fieldset>
+          {form.Wallet === 'key' && <label className="field">Private key (hex)<input type="password" value={form.Key} onChange={set('Key')} autoComplete="off" /></label>}
+          {form.Wallet === 'admin' && <p className="error">The faucet then holds the whole admin balance in a public service: a flaw in it, or in its server, can lose all of it. Safer: a new key, and send it only what it should give out.</p>}
+          {d.deployed && form.Wallet !== 'new' && <p className="note">The old key stays only in your exports: move its remaining coins first if you need them.</p>}
           <div className="row">
-            <button className="btn primary" disabled={busy || !form.Host} onClick={save}>{d.deployed ? 'Save' : 'Set up faucet'}</button>
+            <button className="btn primary" disabled={busy || !form.Host || (form.Wallet === 'key' && !/^(0x)?[0-9a-fA-F]{64}$/.test(form.Key.trim()))} onClick={save}>{d.deployed ? 'Save' : 'Set up faucet'}</button>
             <button className="btn ghost" onClick={() => { setForm(null); setMsg(''); }}>Cancel</button>
             {msg && <span className="error">{msg}</span>}
           </div>

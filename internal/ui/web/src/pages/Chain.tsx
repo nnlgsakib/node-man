@@ -102,12 +102,12 @@ function Exports({ ns, net, admin, kept }: { ns: string; net: Network; admin?: s
           <button className="btn" onClick={() => setKeys(true)}><Icon name="unlock" />Download private keys</button>
           <span className="note">Validator homes, operator and admin keys. Asks for your password and code again.</span>
         </div>
-        {admin && (
+        {(admin || kept) && (
           <div className="row">
             {kept && <button className="btn" onClick={() => setAdminKey(true)}><Icon name="unlock" />Download admin wallet</button>}
-            <span className="note">Admin wallet <code>{admin}</code>{kept
+            <span className="note">Admin wallet{admin && <> <code>{admin}</code></>}{kept
               ? ': its private key as a text file. To use it: your wallet, Import account, Private key, paste the file\'s content.'
-              : ': yours, its key is not here.'}</span><Copy text={admin} />
+              : ': yours, its key is not here.'}</span>{admin && <Copy text={admin} />}
           </div>)}
         <div className="row">
           <select value={snap} onChange={(e) => setSnap(e.target.value)} aria-label="Node to copy" style={{ width: "auto", minWidth: 220 }}>

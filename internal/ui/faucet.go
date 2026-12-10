@@ -2,10 +2,14 @@ package ui
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -21,6 +25,8 @@ import (
 
 type faucetValues struct {
 	Host, Server, Provider, Symbol, Name, CaptchaSite, CertResolver, Namespace string
+	Explorer, RPC                                                              string // public URLs for the page: tx links, "add to wallet"
+	KeySum                                                                     string // a hash of its key: the pods roll when the key changes
 	Amount                                                                     float64
 	Minutes, ProxyCount                                                        int
 	Plain                                                                      bool // plain HTTP (public access: test)
@@ -40,7 +46,7 @@ func (s *Server) faucet(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		k, err := loadKind(kindOf(c))
-		reply(w, map[string]any{"deployed": false, "available": err == nil && k.Faucet != ""}, nil)
+		reply(w, map[string]any{"deployed": false, "available": err == nil && k.Faucet != "", "adminWallet": s.adminKey(ctx, ns) != ""}, nil)
 		return
 	}
 	if err != nil {
@@ -49,7 +55,7 @@ func (s *Server) faucet(w http.ResponseWriter, r *http.Request) {
 	}
 	var v faucetValues
 	json.Unmarshal([]byte(ing.Annotations["node-man.io/"+faucetName]), &v)
-	out := map[string]any{"deployed": true, "values": v, "url": s.edge(ctx).url(v.Host, false)}
+	out := map[string]any{"deployed": true, "values": v, "url": s.edge(ctx).url(v.Host, false), "adminWallet": s.adminKey(ctx, ns) != ""}
 	var d appsv1.Deployment
 	if s.c.Get(ctx, client.ObjectKey{Namespace: ns, Name: faucetName}, &d) == nil {
 		out["ready"] = d.Status.ReadyReplicas > 0
@@ -81,6 +87,8 @@ func (s *Server) deployFaucet(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		faucetValues
 		CaptchaSecret string
+		Wallet        string // what it pays from: "new" (its own key, kept; the default), "key" (Key, pasted), "admin" (the network's admin wallet, when kept here)
+		Key           string
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -128,24 +136,63 @@ func (s *Server) deployFaucet(w http.ResponseWriter, r *http.Request) {
 	var port string
 	s.edgeValues(ctx, c.Annotations[leAnnot] == "true", &port, &v.CertResolver, &v.Plain)
 	v.ProxyCount = s.proxyCount(ctx)
-	// its key, once; the captcha secret when given
+	// the page's links: the explorer, and the public EVM endpoint for "add to wallet"
+	if info, _, _, err := s.chainInfo(r); err == nil {
+		v.Explorer, _ = info["explorer"].(string)
+		for _, e := range c.Spec.Endpoints {
+			if e.Port == "evm" && published(c, e.Name) {
+				v.RPC = s.endpointURL(ctx, e)
+			}
+		}
+	}
+	// what it pays from
+	key := ""
+	switch in.Wallet {
+	case "admin":
+		if key = s.adminKey(ctx, ns); key == "" {
+			bad(w, "no admin wallet kept here: this network's admin wallet is someone's own")
+			return
+		}
+	case "key":
+		key = strings.TrimPrefix(strings.TrimSpace(in.Key), "0x")
+		if !regexp.MustCompile(`^[0-9a-fA-F]{64}$`).MatchString(key) {
+			bad(w, "a private key: 64 hex digits")
+			return
+		}
+	case "", "new":
+	default:
+		bad(w, "wallet: new, key or admin")
+		return
+	}
+	// its key: made once (kept when the faucet goes: it may hold coins), or the one chosen; the
+	// captcha secret when given
 	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: faucetName, Namespace: ns}}
 	err = s.c.Get(ctx, client.ObjectKeyFromObject(sec), sec)
 	switch {
 	case apierrors.IsNotFound(err):
-		sec.Data = map[string][]byte{"PRIVATE_KEY": []byte(randHex(32))}
+		if key == "" {
+			key = randHex(32)
+		}
+		sec.Data = map[string][]byte{"PRIVATE_KEY": []byte(key)}
 		if in.CaptchaSecret != "" {
 			sec.Data["HCAPTCHA_SECRET"] = []byte(in.CaptchaSecret)
 		}
 		err = s.c.Create(ctx, sec)
-	case err == nil && in.CaptchaSecret != "":
-		sec.Data["HCAPTCHA_SECRET"] = []byte(in.CaptchaSecret)
+	case err == nil && (key != "" || in.CaptchaSecret != ""):
+		if key != "" {
+			sec.Data["PRIVATE_KEY"] = []byte(key)
+		}
+		if in.CaptchaSecret != "" {
+			sec.Data["HCAPTCHA_SECRET"] = []byte(in.CaptchaSecret)
+		}
 		err = s.c.Update(ctx, sec)
 	}
 	if err != nil {
 		reply(w, nil, err)
 		return
 	}
+	sum := sha256.Sum256(sec.Data["PRIVATE_KEY"])
+	v.KeySum = hex.EncodeToString(sum[:6])
 	if err := s.rateLimit(ctx, ns); err != nil {
 		reply(w, nil, err)
 		return
