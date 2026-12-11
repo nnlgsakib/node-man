@@ -64,7 +64,8 @@ export function Gate({ setup, onIn }: { setup: boolean; onIn: () => void }) {
           <div className="qr"><img src={qr.qr} alt="Authenticator QR code" /></div>
           <p className="note">Or enter the key by hand: <code style={{ wordBreak: 'break-all' }}>{qr.secret}</code></p>
           <label className="field">6-digit code
-            <input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required />
+            <input inputMode="numeric" pattern="[0-9]{6}" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} autoComplete="one-time-code" required />
+          <span className="hint">You stay signed in on this browser for 30 days</span>
           </label>
           {err && <p className="error">{err}</p>}
           <button className="btn primary" disabled={busy}>Create account</button>
@@ -80,7 +81,8 @@ export function Gate({ setup, onIn }: { setup: boolean; onIn: () => void }) {
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
         </label>
         <label className="field">Authenticator code
-          <input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" required />
+          <input inputMode="numeric" pattern="[0-9]{6}" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} autoComplete="one-time-code" required />
+          <span className="hint">You stay signed in on this browser for 30 days</span>
         </label>
         {err && <p className="error">{err}</p>}
         <button className="btn primary" disabled={busy}>{busy ? 'Checking…' : 'Log in'}</button>

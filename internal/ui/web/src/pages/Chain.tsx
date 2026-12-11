@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, mode, type Network, type Snapshot } from '../api';
-import { Confirm, Copy, Dialog, Icon, Status, usePoll } from '../ui';
+import { Confirm, Copy, Dialog, Icon, Status, usePoll, useReauth } from '../ui';
 import { Faucet } from './Faucet';
 
 // The chain tab: what other operators need to join (genesis, bootstrap peers, endpoints), the
@@ -131,26 +131,22 @@ function Exports({ ns, net, admin, kept }: { ns: string; net: Network; admin?: s
 }
 
 export function KeyExport({ path, file, onClose }: { path: string; file: string; onClose: () => void }) {
-  const [pw, setPw] = useState('');
-  const [code, setCode] = useState('');
+  const re = useReauth();
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true); setErr('');
-    try { await api.download(path, { Password: pw, Code: code }, file); onClose(); }
+    try { await api.download(path, re.body, file); onClose(); }
     catch (e) { setErr((e as Error).message); setBusy(false); }
   };
   return (
     <Dialog title="Download private keys" onClose={onClose} footer={<>
       <button className="btn ghost" onClick={onClose}>Cancel</button>
-      <button className="btn danger" disabled={busy || (!mode.noLogin && (!pw || code.length !== 6))} onClick={go}>Download keys</button>
+      <button className="btn danger" disabled={busy || !re.ready} onClick={go}>Download keys</button>
     </>}>
       <p>Anyone with this file can sign as these validators and spend the admin and operator accounts. Store it encrypted and offline, e.g. <code>gpg -c {file}</code>, then delete the plain file.</p>
       <p className="note">Never start a copy of a validator while it runs here: two signers with one key get it slashed.</p>
-      {!mode.noLogin && <div className="grid2">
-        <label className="field">Password<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" /></label>
-        <label className="field">Authenticator code<input inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" /></label>
-      </div>}
+      {re.fields}
       {err && <p className="error">{err}</p>}
     </Dialog>
   );

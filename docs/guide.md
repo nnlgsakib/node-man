@@ -241,7 +241,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.8 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.9 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -275,8 +275,13 @@ To change the address later: **Settings → Dashboard address** (new A record fi
 2. In the dashboard enter the token and a password (12 characters or more, twice).
 3. Scan the QR code with your authenticator app, enter the 6-digit code it shows.
 
-From now on you log in with the password plus the current code. Sessions last 12 hours; 5 wrong
-logins from one address lock that address out for 10 minutes. There is one account: yours.
+From now on you log in with the password plus the current code, and stay logged in on that
+browser for 30 days. Each code works once; if the answer is "used already", wait for the next.
+The answer says what was wrong: the password, the code, or the clocks (your phone and the server
+more than a minute apart: it says by how much). 5 wrong tries from one address lock that address
+for 10 minutes, and the answer says how long is left. Key downloads and removals ask for the
+password and a code again, except within 10 minutes of the last time you gave them. There is one
+account: yours.
 
 On a throwaway test cluster you can turn login off: env `NODE_MAN_UI_NO_LOGIN=1` on the
 dashboard (`kubectl -n node-man set env deploy/node-man-ui NODE_MAN_UI_NO_LOGIN=1`). No password,
@@ -742,18 +747,18 @@ On the first server, as root:
 
 ```bash
 curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash
-bash update.sh v0.5.8          # or a given release (the script from that release)
+bash update.sh v0.5.9          # or a given release (the script from that release)
 ```
 
 It shows the running and the new version, applies the release's `node-man.yaml` and waits for the
-operator and the dashboard; the dashboard is away for a few seconds (you log in again). Chain nodes,
+operator and the dashboard; the dashboard is away for a few seconds. Chain nodes,
 explorers and faucets keep running: an update restarts no node pod (it ends with the count, 0).
 Their supervisor (node-man's part in each node pod) moves to the new version at the node's next
 chain-software upgrade (section 10), which restarts it anyway. Settings, keys and the account stay:
 they are in Secrets.
 
-From a PC instead: `gh release download v0.5.8 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
-`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.8 an update restarted the node
+From a PC instead: `gh release download v0.5.9 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
+`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.9 an update restarted the node
 pods, one at a time, without stopping the chain.
 
 ---

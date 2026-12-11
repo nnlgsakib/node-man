@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { api, type NodeInfo, type Sample } from './api';
+import { api, mode, type NodeInfo, type Sample } from './api';
 
 // Icons: inline strokes (Lucide geometry), decorative unless labelled by their button.
 const paths: Record<string, string> = {
@@ -187,4 +187,24 @@ export function Copy({ text }: { text: string }) {
   const [done, setDone] = useState(false);
   return <button className="btn ghost" disabled={!text} onClick={() => navigator.clipboard.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); })}>
     {done ? 'Copied' : 'Copy'}</button>;
+}
+
+// useReauth: the password and code for a sensitive action (keys), or nothing within the 10 minutes
+// after the last login or check: the server says how long is left.
+export function useReauth() {
+  const [pw, setPw] = useState('');
+  const [code, setCode] = useState('');
+  const [fresh, setFresh] = useState(0);
+  useEffect(() => { api.get('/api/state').then((s) => setFresh(Number(s.fresh) || 0)).catch(() => setFresh(0)); }, []);
+  const skip = mode.noLogin || fresh > 10;
+  return {
+    ready: skip || (pw !== '' && code.length === 6),
+    body: skip ? { Password: '', Code: '' } : { Password: pw, Code: code.trim() },
+    fields: mode.noLogin ? null : skip
+      ? <p className="note">You signed in a few minutes ago: no password or code needed.</p>
+      : <div className="grid2">
+          <label className="field">Password<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" /></label>
+          <label className="field">Authenticator code<input inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} autoComplete="one-time-code" /></label>
+        </div>,
+  };
 }

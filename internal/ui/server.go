@@ -61,7 +61,7 @@ func Run(ctx context.Context) error {
 		ns = "node-man"
 	}
 	s := &Server{c: c, cs: cs, cfg: cfg, ns: ns, image: os.Getenv("NODE_MAN_IMAGE"),
-		a: &auth{c: c, ns: ns, fails: map[string][]time.Time{}, open: os.Getenv("NODE_MAN_UI_NO_LOGIN") == "1"}, res: &resources{hist: map[string][]sample{}}}
+		a: &auth{c: c, ns: ns, fails: map[string][]time.Time{}, used: map[int64]bool{}, open: os.Getenv("NODE_MAN_UI_NO_LOGIN") == "1"}, res: &resources{hist: map[string][]sample{}}}
 	if err := s.a.load(ctx); err != nil {
 		return err
 	}

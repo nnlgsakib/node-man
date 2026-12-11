@@ -93,7 +93,7 @@ func TestExportKeys(t *testing.T) {
 		sec("network-keys"), sec("val0-keys"), sec("val0-node-man-auth")).Build()
 	hash, _ := bcrypt.GenerateFromPassword([]byte("pw"), bcrypt.MinCost)
 	totp := "JBSWY3DPEHPK3PXP"
-	s := &Server{c: c, a: &auth{sec: corev1.Secret{Data: map[string][]byte{"password": hash, "totp": []byte(totp)}}, fails: map[string][]time.Time{}}}
+	s := &Server{c: c, a: &auth{sec: corev1.Secret{Data: map[string][]byte{"password": hash, "totp": []byte(totp)}}, fails: map[string][]time.Time{}, used: map[int64]bool{}}}
 	call := func(pw, code string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/api/networks/net/keys", strings.NewReader(`{"Password":"`+pw+`","Code":"`+code+`"}`))
 		r.SetPathValue("ns", "net")

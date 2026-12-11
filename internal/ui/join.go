@@ -524,8 +524,7 @@ func (s *Server) nodeKeys(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if !s.a.recheck(r, in.Password, in.Code) {
-		s.a.deny(w, r)
+	if !s.a.recheck(w, r, in.Password, in.Code) {
 		return
 	}
 	ctx, ns, name := r.Context(), r.PathValue("ns"), r.PathValue("name")
@@ -599,8 +598,7 @@ func (s *Server) removeKey(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if !s.a.recheck(r, in.Password, in.Code) {
-		s.a.deny(w, r)
+	if !s.a.recheck(w, r, in.Password, in.Code) {
 		return
 	}
 	ctx := r.Context()
@@ -641,8 +639,7 @@ func (s *Server) removeGenesisOperator(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if !s.a.recheck(r, in.Password, in.Code) {
-		s.a.deny(w, r)
+	if !s.a.recheck(w, r, in.Password, in.Code) {
 		return
 	}
 	ctx, ns, name := r.Context(), r.PathValue("ns"), r.PathValue("name")

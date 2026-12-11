@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
 import { api, mode, type Network, type NodeInfo, type Server } from '../api';
-import { Confirm, Copy, Dialog, Icon, Status, ago, phaseOf, usePoll } from '../ui';
+import { Confirm, Copy, Dialog, Icon, Status, ago, phaseOf, usePoll, useReauth } from '../ui';
 import { KeyExport } from './Chain';
 import { Logs, MoveNode } from './Network';
 
@@ -174,25 +174,21 @@ function Setup({ ns, name, onKeys }: { ns: string; name: string; onKeys: () => v
 }
 
 function RemoveKey({ path, operator, onClose }: { path: string; operator: string; onClose: () => void }) {
-  const [pw, setPw] = useState('');
-  const [code, setCode] = useState('');
+  const re = useReauth();
   const [saved, setSaved] = useState(false);
   const [err, setErr] = useState('');
   const go = async () => {
     setErr('');
-    try { await api.post(path, { Password: pw, Code: code }); onClose(); } catch (e) { setErr((e as Error).message); }
+    try { await api.post(path, re.body); onClose(); } catch (e) { setErr((e as Error).message); }
   };
   return (
     <Dialog title="Remove the operator key" onClose={onClose} footer={<>
       <button className="btn ghost" onClick={onClose}>Cancel</button>
-      <button className="btn danger" disabled={!saved || (!mode.noLogin && (!pw || code.length !== 6))} onClick={go}>Remove the key</button>
+      <button className="btn danger" disabled={!saved || !re.ready} onClick={go}>Remove the key</button>
     </>}>
       <p>node-man deletes its only copy of the key for <code>{operator}</code>. Without your own copy the bond and the rewards are lost for good.</p>
       <label className="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} />I downloaded the keys and imported <code>operator.key</code> into my wallet</label>
-      {!mode.noLogin && <div className="grid2">
-        <label className="field">Password<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" /></label>
-        <label className="field">Authenticator code<input inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" /></label>
-      </div>}
+      {re.fields}
       {err && <p className="error">{err}</p>}
     </Dialog>
   );

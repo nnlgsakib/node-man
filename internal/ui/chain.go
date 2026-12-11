@@ -193,8 +193,7 @@ func (s *Server) exportKeys(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if !s.a.recheck(r, in.Password, in.Code) {
-		s.a.deny(w, r)
+	if !s.a.recheck(w, r, in.Password, in.Code) {
 		return
 	}
 	ns := r.PathValue("ns")

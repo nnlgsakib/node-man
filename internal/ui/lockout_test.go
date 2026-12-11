@@ -8,7 +8,7 @@ import (
 // Tries while locked out must not extend the lock: once the oldest of the 5 wrong tries is 10
 // minutes old, a right code gets through again.
 func TestLockoutDoesNotExtend(t *testing.T) {
-	a := &auth{fails: map[string][]time.Time{}}
+	a := &auth{fails: map[string][]time.Time{}, used: map[int64]bool{}}
 	old := time.Now().Add(-9 * time.Minute)
 	a.fails["ip"] = []time.Time{old, old, old, old, old}
 	for range 3 {
