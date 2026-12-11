@@ -82,6 +82,7 @@ func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
 		Name          string
 		Ready, Wanted int32
 		Image         string
+		Env           []string // what it runs with: NAME=value, a Secret's shown as NAME=(secret)
 	}
 	var parts []part
 	var ds appsv1.DeploymentList
@@ -89,10 +90,10 @@ func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
 	s.c.List(r.Context(), &ds, client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"})
 	s.c.List(r.Context(), &ss, client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"})
 	for _, d := range ds.Items {
-		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas, d.Spec.Template.Spec.Containers[0].Image})
+		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas, d.Spec.Template.Spec.Containers[0].Image, envList(d.Spec.Template.Spec.Containers[0].Env)})
 	}
 	for _, d := range ss.Items {
-		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas, d.Spec.Template.Spec.Containers[0].Image})
+		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas, d.Spec.Template.Spec.Containers[0].Image, nil})
 	}
 	// indexing, from the backend itself
 	stats := map[string]any{}
@@ -449,3 +450,15 @@ var (
 	latestAt  time.Time
 	latestTag string
 )
+
+func envList(env []corev1.EnvVar) []string {
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		v := e.Value
+		if e.ValueFrom != nil {
+			v = "(secret)"
+		}
+		out = append(out, e.Name+"="+v)
+	}
+	return out
+}

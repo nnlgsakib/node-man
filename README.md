@@ -65,7 +65,7 @@ node-man (chains, explorers and faucets keep running):
 On a cluster you have (pinned image; Releases below):
 
 ```bash
-gh release download v0.5.7 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.8 -R nnlgsakib/node-man -p node-man.yaml
 kubectl apply -f node-man.yaml
 ```
 

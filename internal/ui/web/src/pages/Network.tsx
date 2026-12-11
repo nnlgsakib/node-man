@@ -224,6 +224,15 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
               <label className="field">Frontend environment<textarea className="mono" rows={5} value={f.FrontendEnv} onChange={set('FrontendEnv')} placeholder={'NEXT_PUBLIC_COLOR_THEME_DEFAULT=light'} />
                 <span className="hint">Stored in plain text: no passwords or API secrets</span></label>
             </div>
+            {(ex.data.parts ?? []).filter((p: any) => p.Env).map((p: any) => {
+              const mine = Object.keys(envMap(p.Name === 'explorer-backend' ? f.BackendEnv : p.Name === 'explorer-frontend' ? f.FrontendEnv : ''));
+              return (
+                <details key={p.Name} className="sub">
+                  <summary>{p.Name.replace('explorer-', '')} runs with {p.Env.length} variables</summary>
+                  <pre className="mono" style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{p.Env.map((e: string) => (mine.includes(e.split('=')[0]) ? '* ' : '  ') + e).join('\n')}</pre>
+                  <span className="hint">* set by you above. The rest are built in and stay unless you replace them</span>
+                </details>);
+            })}
           </details>
           {err && <p className="error">{err}</p>}
           <div className="row"><button className="btn primary" disabled={busy || !archive || !f.Host} onClick={save}>{busy ? 'Applying…' : ex.data.deployed ? 'Save and update' : 'Deploy explorer'}</button></div>
@@ -428,7 +437,9 @@ function envMap(t: string) {
   const m: Record<string, string> = {};
   for (const l of t.split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'))) {
     const i = l.indexOf('=');
-    if (i > 0) m[l.slice(0, i).trim()] = l.slice(i + 1);
+    let v = l.slice(i + 1).trim();
+    if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v[v.length - 1] === v[0]) v = v.slice(1, -1); // as in a .env file: Kubernetes would keep the quotes
+    if (i > 0) m[l.slice(0, i).trim()] = v;
   }
   return m;
 }
