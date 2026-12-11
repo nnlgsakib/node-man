@@ -24,7 +24,7 @@ const coins = (wei?: string) => {
 export function NodePage({ ns, name, net, reload }: { ns: string; name: string; net: Network; reload: () => void }) {
   const d = usePoll<NodeDetail>(`/api/networks/${ns}/nodes/${name}`, 5000);
   const servers = usePoll<Server[]>('/api/servers', 30000);
-  const [ask, setAsk] = useState<'' | 'restart' | 'hold' | 'delete' | 'keys' | 'logs' | 'move' | 'opkey'>('');
+  const [ask, setAsk] = useState<'' | 'restart' | 'hold' | 'delete' | 'keys' | 'logs' | 'move' | 'opkey' | 'rmop'>('');
   const [wipe, setWipe] = useState(false);
   if (d.error) return <p className="error">{d.error}</p>;
   if (!d.data) return <p className="muted">Loading…</p>;
@@ -49,6 +49,7 @@ export function NodePage({ ns, name, net, reload }: { ns: string; name: string; 
         {servers.data?.some((s) => s.Name === n.Host && !s.Ready) && <button className="btn" onClick={() => setAsk('move')}><Icon name="move" />Move off the dead server</button>}
         <button className="btn" onClick={() => setAsk('keys')}><Icon name="out" />Download keys</button>
         {d.data.genesisOperator && <button className="btn" onClick={() => setAsk('opkey')} title="The genesis validator's operator wallet (bond, rewards): one hex private key, to import into a wallet"><Icon name="out" />Operator key</button>}
+        {d.data.genesisOperator && <button className="btn danger" onClick={() => setAsk('rmop')} title="After you saved the operator key in your own wallet: delete node-man's copy"><Icon name="trash" />Remove operator key</button>}
         {!val && <a className="btn" href={`/api/networks/${ns}/nodes/${name}/snapshot`} download><Icon name="out" />Download data</a>}
         <button className="btn danger" onClick={() => { setWipe(false); setAsk('delete'); }}><Icon name="trash" />Delete</button>
       </div>
@@ -74,6 +75,7 @@ export function NodePage({ ns, name, net, reload }: { ns: string; name: string; 
       {ask === 'logs' && <Logs ns={ns} node={name} onClose={() => setAsk('')} />}
       {ask === 'keys' && <KeyExport path={`/api/networks/${ns}/nodes/${name}/keys`} file={`${name}-keys.tar.gz`} onClose={() => setAsk('')} />}
       {ask === 'opkey' && <KeyExport path={`/api/networks/${ns}/keys?only=network-keys/${name}.operator.key`} file={`${ns}-${name}-operator.key`} onClose={() => setAsk('')} />}
+      {ask === 'rmop' && <RemoveKey path={`/api/networks/${ns}/nodes/${name}/operator-key/remove`} operator={`${name}'s operator wallet`} onClose={() => { setAsk(''); d.reload(); }} />}
       {ask === 'move' && <MoveNode ns={ns} net={net} node={n} servers={servers.data ?? []} onClose={() => { setAsk(''); d.reload(); }} />}
       {ask === 'restart' && (
         <Confirm title={`Restart ${name}`} action="Restart" onClose={() => setAsk('')} onDo={() => act('restart')}>

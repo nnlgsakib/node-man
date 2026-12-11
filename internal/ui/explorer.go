@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -33,6 +36,12 @@ type explorerValues struct {
 	Testnet, Paused                                                   bool // Paused: no part runs; data and settings stay
 	Plain                                                             bool // plain HTTP (public access: test)
 	Private                                                           bool // not published: no public router
+	// BackendImage, FrontendImage: whole image names (another registry or tag); empty: the
+	// nira-explorer images of Version. BackendEnv, FrontendEnv: environment added to or changed
+	// from the template's; an empty value removes a variable. Stored in plain text (Ingress
+	// annotation): no secrets.
+	BackendImage, FrontendImage string
+	BackendEnv, FrontendEnv     map[string]string
 }
 
 const (
@@ -72,6 +81,7 @@ func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
 	type part struct {
 		Name          string
 		Ready, Wanted int32
+		Image         string
 	}
 	var parts []part
 	var ds appsv1.DeploymentList
@@ -79,10 +89,10 @@ func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
 	s.c.List(r.Context(), &ds, client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"})
 	s.c.List(r.Context(), &ss, client.InNamespace(ns), client.MatchingLabels{appLabel: "explorer"})
 	for _, d := range ds.Items {
-		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas})
+		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas, d.Spec.Template.Spec.Containers[0].Image})
 	}
 	for _, d := range ss.Items {
-		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas})
+		parts = append(parts, part{d.Name, d.Status.ReadyReplicas, *d.Spec.Replicas, d.Spec.Template.Spec.Containers[0].Image})
 	}
 	// indexing, from the backend itself
 	stats := map[string]any{}
@@ -97,7 +107,7 @@ func (s *Server) explorer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	url := appURL(v.Host, v.Port, v.Plain)
-	reply(w, map[string]any{"deployed": true, "values": v, "parts": parts, "url": url, "stats": map[string]any{
+	reply(w, map[string]any{"deployed": true, "values": v, "parts": parts, "url": url, "latest": latestExplorer(), "stats": map[string]any{
 		"blocks": stats["total_blocks"], "transactions": stats["total_transactions"],
 		"indexedBlocks": stats["indexed_blocks_ratio"], "finished": stats["finished_indexing_blocks"]}}, nil)
 }
@@ -131,13 +141,21 @@ func (s *Server) deployExplorer(w http.ResponseWriter, r *http.Request) {
 	b, _ = json.Marshal(in)
 	json.Unmarshal(b, &given)
 	for key, x := range given {
-		if x != "" && x != false {
+		if x != nil && x != "" && x != false {
 			cur[key] = x
 		}
 	}
 	cur["Testnet"] = in.Testnet
 	b, _ = json.Marshal(cur)
 	json.Unmarshal(b, &v)
+	// as given (the form sends them all): empty goes back to the default
+	v.BackendImage, v.FrontendImage, v.BackendEnv, v.FrontendEnv = in.BackendImage, in.FrontendImage, in.BackendEnv, in.FrontendEnv
+	for _, img := range []string{v.BackendImage, v.FrontendImage, v.Version} {
+		if img != "" && !imageRe.MatchString(img) { // goes into the template's YAML
+			bad(w, fmt.Sprintf("%q: not an image name or version", img))
+			return
+		}
+	}
 	// defaults from the network
 	if v.Archive == "" {
 		var nl v1.NodeList
@@ -156,7 +174,7 @@ func (s *Server) deployExplorer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if v.Version == "" {
-		v.Version = "0.1.2"
+		v.Version = "0.1.3"
 	}
 	if v.Title == "" {
 		v.Title = ns
@@ -272,6 +290,11 @@ func (s *Server) applyApp(ctx context.Context, ns, app, tmpl string, v any) erro
 			a["node-man.io/"+app] = string(vals)
 			u.SetAnnotations(a)
 		}
+		if eo, ok := v.(envOverrides); ok && u.GetKind() == "Deployment" {
+			if err := mergeEnv(m, eo.envFor(u.GetName())); err != nil {
+				return fmt.Errorf("%s: %w", u.GetName(), err)
+			}
+		}
 		// pods carry the label too (status, restart)
 		if tl, ok, _ := unstructured.NestedStringMap(m, "spec", "template", "metadata", "labels"); ok {
 			tl[appLabel] = app
@@ -284,11 +307,19 @@ func (s *Server) applyApp(ctx context.Context, ns, app, tmpl string, v any) erro
 	return nil
 }
 
+// restartExplorer: every part, or only ?part=explorer-backend (explorer-frontend, ...).
 func (s *Server) restartExplorer(w http.ResponseWriter, r *http.Request) {
 	var ds appsv1.DeploymentList
 	if err := s.c.List(r.Context(), &ds, client.InNamespace(r.PathValue("ns")), client.MatchingLabels{appLabel: "explorer"}); err != nil {
 		reply(w, nil, err)
 		return
+	}
+	if part := r.URL.Query().Get("part"); part != "" {
+		ds.Items = slices.DeleteFunc(ds.Items, func(d appsv1.Deployment) bool { return d.Name != part })
+		if len(ds.Items) == 0 {
+			bad(w, "no part "+part)
+			return
+		}
 	}
 	p := []byte(fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"node-man.io/restartedAt":%q}}}}}`, time.Now().UTC().Format(time.RFC3339)))
 	for i := range ds.Items {
@@ -324,3 +355,97 @@ func (s *Server) deleteExplorer(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, "ok", nil)
 }
+
+// envOverrides: an app's environment changes per Deployment (by name).
+type envOverrides interface {
+	envFor(deployment string) map[string]string
+}
+
+func (v explorerValues) envFor(d string) map[string]string {
+	switch d {
+	case "explorer-backend":
+		return v.BackendEnv
+	case "explorer-frontend":
+		return v.FrontendEnv
+	}
+	return nil
+}
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// imageRe: an image name, e.g. ghcr.io/me/blockscout:1.2 or @sha256:...; also a bare version.
+var imageRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$`)
+
+// mergeEnv: env (name: value) into a Deployment's first container, replacing a variable of the
+// same name in place; an empty value removes it. A name the template sets from a Secret
+// (passwords) cannot be changed.
+func mergeEnv(m map[string]any, env map[string]string) error {
+	if len(env) == 0 {
+		return nil
+	}
+	cs, _, _ := unstructured.NestedSlice(m, "spec", "template", "spec", "containers")
+	if len(cs) == 0 {
+		return nil
+	}
+	c := cs[0].(map[string]any)
+	list, _ := c["env"].([]any)
+	out := []any{}
+	seen := map[string]bool{}
+	for _, e := range list {
+		em := e.(map[string]any)
+		name, _ := em["name"].(string)
+		val, set := env[name]
+		if !set {
+			out = append(out, e)
+			continue
+		}
+		if _, fromSecret := em["valueFrom"]; fromSecret {
+			return fmt.Errorf("%s comes from a Secret: not changed here", name)
+		}
+		seen[name] = true
+		if val != "" {
+			out = append(out, map[string]any{"name": name, "value": val})
+		}
+	}
+	names := slices.Sorted(maps.Keys(env)) // a stable order: no restart without a change
+	for _, name := range names {
+		if !envName.MatchString(name) {
+			return fmt.Errorf("%q: not a variable name", name)
+		}
+		if !seen[name] && env[name] != "" {
+			out = append(out, map[string]any{"name": name, "value": env[name]})
+		}
+	}
+	c["env"] = out
+	return unstructured.SetNestedSlice(m, cs, "spec", "template", "spec", "containers")
+}
+
+// latestExplorer: the newest nira-explorer release ("0.1.3"), from GitHub, kept an hour; "" when
+// unknown (offline).
+func latestExplorer() string {
+	latestMu.Lock()
+	defer latestMu.Unlock()
+	if time.Since(latestAt) < time.Hour {
+		return latestTag
+	}
+	latestAt = time.Now()
+	hc := &http.Client{Timeout: 3 * time.Second}
+	res, err := hc.Get("https://api.github.com/repos/nnlgsakib/nira-explorer/releases/latest")
+	if err != nil {
+		return latestTag
+	}
+	defer res.Body.Close()
+	var rel struct {
+		Tag string `json:"tag_name"`
+	}
+	if res.StatusCode == 200 && json.NewDecoder(res.Body).Decode(&rel) == nil {
+		latestTag = strings.TrimPrefix(rel.Tag, "v")
+	}
+	return latestTag
+}
+
+var (
+	latestMu  sync.Mutex
+	latestAt  time.Time
+	latestTag string
+)

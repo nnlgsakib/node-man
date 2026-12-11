@@ -146,12 +146,13 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
   const archive = net.nodes.find((n) => n.Role === 'archive');
   useEffect(() => {
     if (ex.data && !f) setF({ Host: v.Host || '', Port: v.Port || '', Server: v.Server || archive?.Host || '', Version: v.Version || '0.1.2',
-      Title: v.Title || ns, Testnet: v.Testnet ?? !/main/.test(ns), CertResolver: ex.data.deployed ? (v.CertResolver || '') : 'letsencrypt' });
+      Title: v.Title || ns, Testnet: v.Testnet ?? !/main/.test(ns), CertResolver: ex.data.deployed ? (v.CertResolver || '') : 'letsencrypt',
+      BackendImage: v.BackendImage || '', FrontendImage: v.FrontendImage || '', BackendEnv: envText(v.BackendEnv), FrontendEnv: envText(v.FrontendEnv) });
   }, [ex.data]); // eslint-disable-line
   if (!ex.data || !f) return <p className="muted">Loading…</p>;
   const save = async () => {
     setBusy(true); setErr('');
-    try { await api.put(`/api/networks/${ns}/explorer`, f); ex.reload(); } catch (e) { setErr((e as Error).message); }
+    try { await api.put(`/api/networks/${ns}/explorer`, { ...f, BackendEnv: envMap(f.BackendEnv), FrontendEnv: envMap(f.FrontendEnv) }); ex.reload(); } catch (e) { setErr((e as Error).message); }
     setBusy(false);
   };
   const set = (k: string) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
@@ -184,8 +185,12 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
               </div>
             )}
             <div className="row">{(ex.data.parts ?? []).map((p: any) => (
-              <Status key={p.Name} cls={paused ? (p.Ready ? 'warn' : 'held') : p.Ready >= p.Wanted ? 'ok' : 'warn'}
-                text={`${p.Name.replace('explorer-', '')} ${paused ? (p.Ready ? 'stopping' : 'paused') : `${p.Ready}/${p.Wanted}`}`} />))}
+              <span key={p.Name} className="row" style={{ gap: 2 }} title={p.Image}>
+                <Status cls={paused ? (p.Ready ? 'warn' : 'held') : p.Ready >= p.Wanted ? 'ok' : 'warn'}
+                  text={`${p.Name.replace('explorer-', '')} ${paused ? (p.Ready ? 'stopping' : 'paused') : `${p.Ready}/${p.Wanted}`}`} />
+                {!paused && p.Name !== 'explorer-db' && <button className="btn icon ghost" aria-label={`Restart ${p.Name}`} title={`Restart ${p.Name} (${p.Image})`}
+                  onClick={() => api.post(`/api/networks/${ns}/explorer/restart?part=${p.Name}`).then(ex.reload)}><Icon name="restart" /></button>}
+              </span>))}
             </div>
           </div>
         </section>
@@ -202,12 +207,24 @@ function Explorer({ ns, net }: { ns: string; net: Network }) {
               <span className="hint">Runs the database and the explorer; best near the archive node</span></label>
             <label className="field">Title<input value={f.Title} onChange={set('Title')} /></label>
             <label className="field">Version<input value={f.Version} onChange={set('Version')} />
-              <span className="hint">nira-explorer release, e.g. 0.1.2</span></label>
+              <span className="hint">nira-explorer release{ex.data.latest ? <>, newest <b>{ex.data.latest}</b>{f.Version !== ex.data.latest && <> <button type="button" className="btn ghost" onClick={() => setF({ ...f, Version: ex.data.latest })}>Use {ex.data.latest}</button></>}</> : ', e.g. 0.1.3'}. Save to update: backend and frontend restart on it, the chain is not touched</span></label>
             <label className="field">HTTPS port<input value={f.Port} onChange={set('Port')} placeholder="443" /></label>
             <label className="field">Certificate<select value={f.CertResolver} onChange={set('CertResolver')}>
               <option value="letsencrypt">Let's Encrypt</option><option value="">Built-in (testing)</option></select></label>
           </div>
           <label className="check"><input type="checkbox" checked={f.Testnet} onChange={(e) => setF({ ...f, Testnet: e.target.checked })} />Mark it as a test network</label>
+          <details className="sub">
+            <summary>Images and environment (advanced)</summary>
+            <div className="grid2">
+              <label className="field">Backend image<input className="mono" value={f.BackendImage} onChange={set('BackendImage')} placeholder={`ghcr.io/nnlgsakib/nira-blockscout:${f.Version}`} />
+                <span className="hint">Empty: the release above. A whole name for another build or registry</span></label>
+              <label className="field">Frontend image<input className="mono" value={f.FrontendImage} onChange={set('FrontendImage')} placeholder={`ghcr.io/nnlgsakib/nira-blockscout-frontend:${f.Version}`} /></label>
+              <label className="field">Backend environment<textarea className="mono" rows={5} value={f.BackendEnv} onChange={set('BackendEnv')} placeholder={'COIN_NAME=NIRA\nINDEXER_DISABLE_PENDING_TRANSACTIONS_FETCHER=true'} />
+                <span className="hint">NAME=value per line: added, or replacing the built-in one. NAME= removes a built-in one</span></label>
+              <label className="field">Frontend environment<textarea className="mono" rows={5} value={f.FrontendEnv} onChange={set('FrontendEnv')} placeholder={'NEXT_PUBLIC_COLOR_THEME_DEFAULT=light'} />
+                <span className="hint">Stored in plain text: no passwords or API secrets</span></label>
+            </div>
+          </details>
           {err && <p className="error">{err}</p>}
           <div className="row"><button className="btn primary" disabled={busy || !archive || !f.Host} onClick={save}>{busy ? 'Applying…' : ex.data.deployed ? 'Save and update' : 'Deploy explorer'}</button></div>
         </div>
@@ -403,4 +420,15 @@ export function MoveNode({ ns, net, node, servers, onClose }: { ns: string; net:
       {err && <p className="error">{err}</p>}
     </Dialog>
   );
+}
+
+// envText / envMap: an app's environment changes as NAME=value lines, and back.
+const envText = (m?: Record<string, string> | null) => Object.entries(m ?? {}).map(([k, v]) => `${k}=${v}`).join('\n');
+function envMap(t: string) {
+  const m: Record<string, string> = {};
+  for (const l of t.split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'))) {
+    const i = l.indexOf('=');
+    if (i > 0) m[l.slice(0, i).trim()] = l.slice(i + 1);
+  }
+  return m;
 }

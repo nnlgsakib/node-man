@@ -632,3 +632,30 @@ func (s *Server) genesisOperator(ctx context.Context, ns, name string) []byte {
 	}
 	return sec.Data[name+".operator.key"]
 }
+
+// removeGenesisOperator: a genesis validator's operator key out of network-keys, after the
+// password and a code again (the person has their own copy: the dashboard asks them to confirm).
+// Rewards, unjail and exit are then done from their wallet.
+func (s *Server) removeGenesisOperator(w http.ResponseWriter, r *http.Request) {
+	var in struct{ Password, Code string }
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !s.a.recheck(r, in.Password, in.Code) {
+		s.a.deny(w, r)
+		return
+	}
+	ctx, ns, name := r.Context(), r.PathValue("ns"), r.PathValue("name")
+	if s.genesisOperator(ctx, ns, name) == nil {
+		bad(w, "no operator key of "+name+" is stored here")
+		return
+	}
+	p, _ := json.Marshal(map[string]any{"data": map[string]any{name + ".operator.key": nil}})
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "network-keys", Namespace: ns}}
+	if err := s.c.Patch(ctx, sec, client.RawPatch("application/merge-patch+json", p)); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	log.Printf("%s/%s: genesis operator key removed from the cluster by %s", ns, name, clientIP(r))
+	reply(w, "ok", nil)
+}

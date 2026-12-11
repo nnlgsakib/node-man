@@ -2,7 +2,8 @@
 # verifier, backend and frontend, reading an archive node, on one HTTPS host. A template: the
 # dashboard fills it (Explorer, Deploy). Values: .Host .Port (public port, empty: the default)
 # .RPCURL .Server .Archive .Title .ChainNumber .Testnet .Version .CertResolver .Plain (plain HTTP)
-# .Private (not published: no public router)
+# .Private (not published: no public router) .BackendImage .FrontendImage (whole names; empty: the
+# images of .Version); BackendEnv, FrontendEnv are merged into the two containers by the dashboard
 apiVersion: v1
 kind: Service
 metadata: {name: explorer-db}
@@ -82,7 +83,7 @@ spec:
       nodeSelector: {kubernetes.io/hostname: "{{.Server}}"}
       containers:
         - name: blockscout
-          image: ghcr.io/nnlgsakib/nira-blockscout:{{.Version}}
+          image: {{if .BackendImage}}{{.BackendImage}}{{else}}ghcr.io/nnlgsakib/nira-blockscout:{{.Version}}{{end}}
           command: [sh, -c, 'bin/blockscout eval "Elixir.Explorer.ReleaseTasks.create_and_migrate()" && exec bin/blockscout start']
           env:
             - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: explorer, key: db-password}}}
@@ -133,7 +134,7 @@ spec:
       nodeSelector: {kubernetes.io/hostname: "{{.Server}}"}
       containers:
         - name: frontend
-          image: ghcr.io/nnlgsakib/nira-blockscout-frontend:{{.Version}}
+          image: {{if .FrontendImage}}{{.FrontendImage}}{{else}}ghcr.io/nnlgsakib/nira-blockscout-frontend:{{.Version}}{{end}}
           env:   # the browser reaches the API on the same host (/api, /socket)
             - {name: NEXT_PUBLIC_API_HOST, value: "{{.Host}}"}
             {{- if .Port}}

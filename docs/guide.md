@@ -241,7 +241,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.6 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.7 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -398,6 +398,12 @@ gpg -c testnet-keys.yaml && shred -u testnet-keys.yaml       # keeps testnet-key
 |---|---|
 | `network-keys` | `admin.key` (when no admin address was given) and every validator's `operator.key` |
 | `val<i>-keys` | validator i's node home (`home.tgz`): consensus key and node key |
+
+**Operator keys.** A genesis validator's operator key (its bond and rewards) is in `network-keys`
+until you take it out: on the validator's page, **Operator key** downloads it (password and code),
+import it into your own wallet (a hardware wallet for a mainnet), then **Remove operator key**
+deletes node-man's copy. From then on rewards, unjail and exit are done from your wallet (the
+explorer's My validator page).
 
 The dashboard always makes new keys for a new network; this backup is what you need to rebuild these
 validators by hand on another cluster (README, Nodes: a Node with `keys: val0-keys`).
@@ -662,7 +668,7 @@ Network → **Explorer**:
 | Address | `explorer.testnet.example.org` (A record → edge server). Its own name, never the dashboard's: the explorer would hide the dashboard |
 | Server | where its database and services run; best the archive node's server (it needs ~2 GB of memory) |
 | Title | shown in the explorer |
-| Version | nira-explorer release, `0.1.2` |
+| Version | nira-explorer release, `0.1.3`; the newest is shown with **Use** (save to update: backend and frontend restart on it, the chain is untouched) |
 | HTTPS port | empty (443) |
 | Certificate | Let's Encrypt |
 | Mark it as a test network | for devnet and testnet |
@@ -671,6 +677,13 @@ Network → **Explorer**:
 with **Open**, **Restart**, **Pause** / **Resume** (stops every part of it and takes its address
 offline; its database and settings stay, saving settings keeps it paused, and Resume carries on
 indexing where it stopped), and **Remove** (optionally with its database; indexing starts over).
+
+**Images and environment (advanced)**, under the settings: a whole image name for the backend or
+the frontend (another build or registry; empty takes the Version's), and environment variables,
+`NAME=value` per line, added or replacing the built-in ones (`NAME=` removes a built-in one).
+Variables from Secrets (database password) cannot be changed here, and values are stored in plain
+text: no passwords or API secrets. Saving restarts the part that changed. Each part's status has
+its own restart button; hover it for the image it runs.
 
 ---
 
@@ -728,7 +741,7 @@ On the first server, as root:
 
 ```bash
 curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash
-bash update.sh v0.5.6          # or a given release (the script from that release)
+bash update.sh v0.5.7          # or a given release (the script from that release)
 ```
 
 It shows the running and the new version, applies the release's `node-man.yaml` and waits for the
@@ -738,8 +751,8 @@ Their supervisor (node-man's part in each node pod) moves to the new version at 
 chain-software upgrade (section 10), which restarts it anyway. Settings, keys and the account stay:
 they are in Secrets.
 
-From a PC instead: `gh release download v0.5.6 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
-`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.6 an update restarted the node
+From a PC instead: `gh release download v0.5.7 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
+`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.7 an update restarted the node
 pods, one at a time, without stopping the chain.
 
 ---
