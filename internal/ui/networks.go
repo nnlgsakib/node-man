@@ -138,11 +138,16 @@ type nodeInfo struct {
 	Alerts                                                        []string
 	Fields                                                        map[string]string
 	Since                                                         *metav1.Time
+	Moving                                                        string // the server it is being moved to
 }
 
 func infoOf(n *v1.Node) nodeInfo {
 	f := n.Status.Fields
-	return nodeInfo{Name: n.Name, Role: n.Spec.Role, Host: n.Spec.Host, Phase: n.Status.Phase, Held: n.Status.Held,
+	moving := ""
+	if rec := transferOf(n); rec != nil {
+		moving = rec.To
+	}
+	return nodeInfo{Moving: moving, Name: n.Name, Role: n.Spec.Role, Host: n.Spec.Host, Phase: n.Status.Phase, Held: n.Status.Held,
 		Image: n.Status.Image, PendingUpgrade: n.Status.PendingUpgrade, Storage: n.Spec.Storage, Height: f["height"],
 		Peers: f["peers"], ValidatorStatus: f["validatorStatus"], Hold: n.Spec.Hold, Outdated: n.Status.Outdated,
 		CatchingUp: f["catchingUp"] == "true", Restarts: n.Status.Restarts, Alerts: n.Status.Alerts, Fields: f,
@@ -496,12 +501,24 @@ func (s *Server) addNode(w http.ResponseWriter, r *http.Request) {
 // Secret is never deleted here.
 func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	n := &v1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
+	n := &v1.Node{}
+	if err := s.c.Get(r.Context(), client.ObjectKey{Namespace: ns, Name: name}, n); err != nil {
+		reply(w, nil, err)
+		return
+	}
+	if why := transferBusy(n); why != "" {
+		bad(w, why)
+		return
+	}
+	rec := transferOf(n)
 	if err := s.c.Delete(r.Context(), n); err != nil {
 		reply(w, nil, err)
 		return
 	}
 	if r.URL.Query().Get("wipe") == "1" {
+		if rec != nil { // just moved: the volume on the old server too
+			s.reclaim(r.Context(), rec.OldPV, corev1.PersistentVolumeReclaimDelete)
+		}
 		pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-" + name + "-0", Namespace: ns}}
 		if err := s.c.Delete(r.Context(), pvc); err != nil && !apierrors.IsNotFound(err) {
 			reply(w, nil, err)

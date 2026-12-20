@@ -241,7 +241,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.10 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.11 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -576,6 +576,30 @@ built into node-man.
 | stuck: height not moving | behind the others and not moving; RPC, full and archive nodes are restarted automatically, validators only alert |
 | waiting to restart | a new version is queued; the rollout restarts it when its turn comes |
 
+### Move a node to another server
+
+To empty a server, use a bigger one or spread the load: the arrow icon in the Nodes list, or **Move
+to another server** on the node's page. Both servers must be up. The node goes with everything it
+has: chain data, keys, settings, and a validator's signing record.
+
+1. **Copy the data**: the node keeps running. Files that changed meanwhile are copied again, until
+   little is left.
+2. **Stop it, copy the last changes**: the node stops, and every file is checked against the
+   original. This and the next step are the only time it is away, usually under a minute.
+3. **Switch to the copy**: name, address in the cluster and public endpoints stay the same. A
+   bootstrap node with p2p open on its server gets a new public address: give others the new one
+   (Chain tab).
+4. **Start on the new server**. Once it runs there, the old copy is deleted.
+
+- The node's page shows each step and how far it is. If something fails, it says why and tries
+  again by itself; restarting the dashboard or a server only pauses it.
+- **Stop the move** works during steps 1 and 2: the node stays where it was.
+- A validator misses the blocks made while it is stopped. It cannot sign twice: it is fully stopped
+  on the old server before it can start on the new one. If another validator is down and stopping
+  this one would halt the chain, the move waits.
+- The copy between servers is as private as your cluster network: encrypted with the settings of
+  section 3 (`wireguard-native`).
+
 ### A server is down
 
 Its nodes show **server down** (and you get an alert after 3 minutes). If it comes back, they
@@ -764,7 +788,7 @@ On the first server, as root:
 
 ```bash
 curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash
-bash update.sh v0.5.10          # or a given release (the script from that release)
+bash update.sh v0.5.11          # or a given release (the script from that release)
 ```
 
 It shows the running and the new version, applies the release's `node-man.yaml` and waits for the
@@ -774,7 +798,7 @@ Their supervisor (node-man's part in each node pod) moves to the new version at 
 chain-software upgrade (section 10), which restarts it anyway. Settings, keys and the account stay:
 they are in Secrets.
 
-From a PC instead: `gh release download v0.5.10 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
+From a PC instead: `gh release download v0.5.11 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
 `ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.3 an update restarted the node
 pods, one at a time, without stopping the chain.
 

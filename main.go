@@ -4,6 +4,8 @@
 //	node-man supervise       a node pod's main process (started by the operator's pods)
 //	node-man install <path>  copy this binary (init container of node pods)
 //	node-man ui              the dashboard (deploy/ui.yaml)
+//	node-man transfer-serve <dir>, transfer-pull <url> <dir> [final]
+//	                         copy a node's volume to another server (the dashboard's pods)
 //	node-man load-network    a new network's keys into Secrets (the dashboard's generator Job)
 package main
 
@@ -26,6 +28,7 @@ import (
 	"github.com/nnlgsakib/node-man/internal/operator"
 	"github.com/nnlgsakib/node-man/internal/relay"
 	"github.com/nnlgsakib/node-man/internal/supervisor"
+	"github.com/nnlgsakib/node-man/internal/transfer"
 	"github.com/nnlgsakib/node-man/internal/ui"
 )
 
@@ -54,6 +57,10 @@ func main() {
 		err = ui.Run(ctx)
 	case "relay": // relay LISTEN TARGET
 		err = relay.Run(os.Args[2], os.Args[3])
+	case "transfer-serve":
+		err = transfer.Serve(os.Args[2])
+	case "transfer-pull":
+		err = transfer.Pull(os.Args[2], os.Args[3], len(os.Args) > 4)
 	case "load-network":
 		err = ui.LoadNetwork(context.Background(), os.Args[2:])
 	default:

@@ -138,7 +138,7 @@ func stuck(n *v1.Node, v view) bool {
 func alerts(c *v1.Chain, n *v1.Node, v view) []string {
 	var out []string
 	s := n.Status
-	if s.Held != "" && s.Held != maintenance {
+	if s.Held != "" && s.Held != maintenance && s.Held != Moving {
 		out = append(out, "held: "+s.Held)
 	}
 	if (s.Phase == "Down" || s.Phase == "Pending") && s.PhaseSince != nil && v.now.Sub(s.PhaseSince.Time) >= v.stuckAfter {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,6 +38,8 @@ type Server struct {
 	ns    string // node-man's namespace
 	image string // node-man's image (the network generator Job's loader)
 	res   *resources
+	// one transfer step at a time, never between a cancel's steps (transfer.go)
+	moveMu sync.Mutex
 }
 
 func Run(ctx context.Context) error {
@@ -72,6 +75,7 @@ func Run(ctx context.Context) error {
 	go s.res.disks(ctx, s)
 	go s.tunnelLoop(ctx)
 	go s.joinLoop(ctx)
+	go s.transferLoop(ctx)
 
 	api := http.NewServeMux()
 	for p, h := range map[string]http.HandlerFunc{
@@ -90,6 +94,8 @@ func Run(ctx context.Context) error {
 		"POST /api/networks/{ns}/nodes":                            s.addNode,
 		"DELETE /api/networks/{ns}/nodes/{name}":                   s.deleteNode,
 		"POST /api/networks/{ns}/nodes/{name}/move":                s.moveNode,
+		"POST /api/networks/{ns}/nodes/{name}/transfer":            s.startTransfer,
+		"DELETE /api/networks/{ns}/nodes/{name}/transfer":          s.cancelTransfer,
 		"POST /api/networks/{ns}/nodes/{name}/{action}":            s.nodeAction,
 		"GET /api/networks/{ns}/nodes/{name}/logs":                 s.nodeLogs,
 		"GET /api/networks/{ns}/nodes/{name}":                      s.node,

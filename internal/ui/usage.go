@@ -59,6 +59,8 @@ func workload(p *corev1.Pod) (kind, name string) {
 		name = strings.TrimSuffix(p.OwnerReferences[0].Name, "-"+l["pod-template-hash"])
 	}
 	switch {
+	case l["app"] == "node-man-transfer":
+		return "node-man", l["node-man.io/transfer"] + " transfer"
 	case l["app"] == "relay" && node != "":
 		return "node-man", node + " relay"
 	case node != "":
@@ -157,7 +159,7 @@ func (r *resources) disks(ctx context.Context, s *Server) {
 			}
 			for i := range pods.Items {
 				p := &pods.Items[i]
-				if kind, _ := workload(p); kind != "node" && p.Status.Phase == corev1.PodRunning {
+				if kind, _ := workload(p); kind != "node" && p.Labels["app"] != "node-man-transfer" && p.Status.Phase == corev1.PodRunning {
 					s.du(ctx, p, got)
 				}
 			}

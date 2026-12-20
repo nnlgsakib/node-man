@@ -1,12 +1,13 @@
 import { Fragment, useEffect, useState } from 'react';
-import { api, mode, type Network, type NodeInfo, type Server } from '../api';
-import { Confirm, Copy, Dialog, Icon, Status, ago, phaseOf, usePoll, useReauth } from '../ui';
+import { api, mode, type Network, type NodeInfo, type Server, type Transfer } from '../api';
+import { Confirm, Copy, Dialog, Icon, Status, ago, bytes, phaseOf, usePoll, useReauth } from '../ui';
 import { KeyExport } from './Chain';
 import { Logs, MoveNode } from './Network';
 import { NodeUsage } from './Resources';
 
 interface NodeDetail {
   node: NodeInfo; yaml: string; spec: string; signer: boolean; join: boolean; keys: string[]; operatorKey: boolean; genesisOperator: boolean; relay: string;
+  transfer: Transfer | null;
 }
 interface Join {
   operator?: string; keep?: boolean; removed?: boolean; auto?: boolean; tx?: { To: string; Value: string; Data: string }; hash?: string; error?: string;
@@ -20,6 +21,44 @@ const coins = (wei?: string) => {
   const w = BigInt(wei), whole = w / 10n ** 18n, frac = (w % 10n ** 18n).toString().padStart(18, '0').slice(0, 4).replace(/0+$/, '');
   return whole.toLocaleString() + (frac ? '.' + frac : '');
 };
+
+const steps: [Transfer['Phase'], string, string][] = [
+  ['copy', 'Copy the data', 'it keeps running meanwhile'],
+  ['final', 'Stop it, copy the last changes', 'every file is checked'],
+  ['swap', 'Switch to the copy', 'its name and address in the cluster stay'],
+  ['start', 'Start on the new server', 'then the old copy is deleted'],
+];
+
+// Moving: a node on its way to another server, step by step.
+function Moving({ t, name, onCancel }: { t: Transfer; name: string; onCancel: () => Promise<unknown> }) {
+  const [ask, setAsk] = useState(false);
+  const at = steps.findIndex(([p]) => p === t.Phase);
+  const { Done, Total, Pass } = t.Progress;
+  const pct = Total ? Math.round((Done / Total) * 100) : 0;
+  return (
+    <div className="panel">
+      <div className="phead"><h2>Moving from {t.From} to {t.To}</h2>
+        {at < 2 && <button className="btn" onClick={() => setAsk(true)}>Stop the move</button>}</div>
+      <div className="pbody">
+        <ol className="moves" aria-live="polite">
+          {steps.map(([p, what, note], i) => (
+            <li key={p} className={i < at ? 'done' : i === at ? 'now' : ''} aria-current={i === at ? 'step' : undefined}>
+              <b>{what}</b> <span className="muted">{note}</span>
+              {i === at && i < 2 && Total > 0 && <>
+                <div className="meter"><div className="bar" role="progressbar" aria-label={what} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}><i style={{ width: pct + '%' }} /></div></div>
+                <span className="note">{bytes(Done)} of {bytes(Total)}{Pass > 1 && `, round ${Pass}: what changed during the last one`}</span>
+              </>}
+            </li>))}
+        </ol>
+        {t.Error && <p className="error" role="alert">{t.Error}</p>}
+      </div>
+      {ask && (
+        <Confirm title={`Stop moving ${name}`} action="Stop the move" onClose={() => setAsk(false)} onDo={onCancel}>
+          <p>{name} stays on {t.From}{at === 1 && ' and starts again there'}. What was copied to {t.To} is deleted.</p>
+        </Confirm>)}
+    </div>
+  );
+}
 
 // NodePage: one node: its state, a new validator's setup, its keys, data and spec.
 export function NodePage({ ns, name, net, reload }: { ns: string; name: string; net: Network; reload: () => void }) {
@@ -46,14 +85,16 @@ export function NodePage({ ns, name, net, reload }: { ns: string; name: string; 
         {n.Hold
           ? <button className="btn" onClick={() => act('unhold')}><Icon name="play" />Start again</button>
           : <button className="btn" onClick={() => setAsk('hold')}><Icon name="pause" />Stop for maintenance</button>}
-        {n.Phase === 'Held' && !n.Hold && <button className="btn" onClick={() => act('release')}><Icon name="unlock" />Release the safety stop</button>}
-        {servers.data?.some((s) => s.Name === n.Host && !s.Ready) && <button className="btn" onClick={() => setAsk('move')}><Icon name="move" />Move off the dead server</button>}
+        {n.Phase === 'Held' && !n.Hold && !n.Moving && <button className="btn" onClick={() => act('release')}><Icon name="unlock" />Release the safety stop</button>}
+        {!n.Moving && <button className="btn" onClick={() => setAsk('move')}><Icon name="move" />{servers.data?.some((s) => s.Name === n.Host && !s.Ready) ? 'Move off the dead server' : 'Move to another server'}</button>}
         <button className="btn" onClick={() => setAsk('keys')}><Icon name="out" />Download keys</button>
         {d.data.genesisOperator && <button className="btn" onClick={() => setAsk('opkey')} title="The genesis validator's operator wallet (bond, rewards): one hex private key, to import into a wallet"><Icon name="out" />Operator key</button>}
         {d.data.genesisOperator && <button className="btn danger" onClick={() => setAsk('rmop')} title="After you saved the operator key in your own wallet: delete node-man's copy"><Icon name="trash" />Remove operator key</button>}
         {!val && <a className="btn" href={`/api/networks/${ns}/nodes/${name}/snapshot`} download><Icon name="out" />Download data</a>}
         <button className="btn danger" onClick={() => { setWipe(false); setAsk('delete'); }}><Icon name="trash" />Delete</button>
       </div>
+
+      {d.data.transfer && <Moving t={d.data.transfer} name={name} onCancel={() => api.del(`/api/networks/${ns}/nodes/${name}/transfer`).then(d.reload)} />}
 
       {d.data.join && <Setup ns={ns} name={name} onKeys={() => setAsk('keys')} />}
 

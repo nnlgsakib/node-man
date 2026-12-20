@@ -80,6 +80,12 @@ export interface NodeInfo {
   PendingUpgrade: string; Storage: string; Height: string; Peers: string; ValidatorStatus: string;
   Hold: boolean; Outdated: boolean; CatchingUp: boolean; Restarts: number;
   Alerts: string[] | null; Fields: Record<string, string> | null; Since: string | null;
+  Moving: string; // the server it is being moved to
+}
+// Transfer: a node on its way to another server (internal/ui/transfer.go).
+export interface Transfer {
+  To: string; From: string; Phase: 'copy' | 'final' | 'swap' | 'start'; Error: string; Stopped: string | null;
+  Progress: { Pass: number; Final: boolean; Done: number; Total: number };
 }
 // Snapshot: the newest copy of a network's data in the storage of Settings.
 export interface Snapshot { chain: string; height: string; time: string; sha256: string; size: number; key: string; url?: string }

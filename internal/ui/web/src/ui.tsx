@@ -122,7 +122,8 @@ export function StreamLog({ text }: { text: string }) {
   );
 }
 
-export function phaseOf(n: Pick<NodeInfo, 'Phase' | 'CatchingUp' | 'Alerts'>): { cls: string; text: string } {
+export function phaseOf(n: Pick<NodeInfo, 'Phase' | 'CatchingUp' | 'Alerts'> & { Moving?: string }): { cls: string; text: string } {
+  if (n.Phase === 'Held' && n.Moving) return { cls: 'warn', text: 'Moving' };
   if (n.Phase === 'Running' && n.CatchingUp) return { cls: 'warn', text: 'Syncing' };
   if (n.Phase === 'Running' && n.Alerts?.length) return { cls: 'warn', text: 'Running, alert' };
   return {

@@ -235,7 +235,11 @@ func (s *Server) removeServer(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, x := range nm.Items {
 		if x.Spec.Host == name {
-			bad(w, fmt.Sprintf("%s/%s runs on %s: delete it first", x.Namespace, x.Name, name))
+			bad(w, fmt.Sprintf("%s/%s runs on %s: move or delete it first", x.Namespace, x.Name, name))
+			return
+		}
+		if rec := transferOf(&x); rec != nil && (rec.To == name || rec.From == name) {
+			bad(w, fmt.Sprintf("%s/%s is being moved from %s to %s: wait for it", x.Namespace, x.Name, rec.From, rec.To))
 			return
 		}
 	}
@@ -423,7 +427,7 @@ func (s *Server) serverDown(ctx context.Context, name string) bool {
 	return false
 }
 
-// moveNode: a node off a dead server onto another. Its data stays behind (it was on that disk):
+// moveNode: a node off a dead server onto another (off a running one: transfer.go). Its data stays behind (it was on that disk):
 // the node starts again on the new server, from a copy of another node's data when given. Keys
 // Secrets go along. A validator only with Confirm = the dead server's name: if that server still
 // runs, unseen behind a network cut, two copies would sign and be slashed.
@@ -446,7 +450,10 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 	old := n.Spec.Host
 	switch {
 	case !s.serverDown(ctx, old):
-		bad(w, old+" is up: moving is for nodes of a dead server. To move a node off a running server, add a new one and delete this one")
+		bad(w, old+" is up: move the node with its data instead (transfer)")
+		return
+	case transferBusy(&n) != "":
+		bad(w, transferBusy(&n))
 		return
 	case in.Host == old || s.serverDown(ctx, in.Host):
 		bad(w, "pick another server that is up")
@@ -455,25 +462,20 @@ func (s *Server) moveNode(w http.ResponseWriter, r *http.Request) {
 		bad(w, "a validator: confirm that "+old+" is powered off for good")
 		return
 	}
-	if c.Spec.Roles[n.Spec.Role].Signer {
-		var nl v1.NodeList
-		s.c.List(ctx, &nl, client.InNamespace(ns))
-		hosts := []string{in.Host}
-		for _, x := range nl.Items {
-			if x.Name != n.Name && c.Spec.Roles[x.Spec.Role].Signer {
-				hosts = append(hosts, x.Spec.Host)
-			}
-		}
-		if why := spread(hosts); why != "" && !s.spreadFree(ctx, ns) {
-			bad(w, why)
-			return
-		}
+	var nl v1.NodeList
+	s.c.List(ctx, &nl, client.InNamespace(ns))
+	if why := s.signerSpread(ctx, c, &n, in.Host, nl.Items); why != "" {
+		bad(w, why)
+		return
 	}
 	if n.Spec.Bootstrap, err = s.bootstrapOf(ctx, ns, in.BootstrapFrom); err != nil {
 		bad(w, err.Error())
 		return
 	}
-	n.Spec.Host = in.Host
+	if err := s.rehost(ctx, c, &n, in.Host); err != nil {
+		reply(w, nil, err)
+		return
+	}
 	if err := s.c.Update(ctx, &n); err != nil {
 		reply(w, nil, err)
 		return

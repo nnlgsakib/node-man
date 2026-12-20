@@ -480,7 +480,8 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request) {
 	join := len(k.Net.Join.Tx) > 0 && k.Net.Join.Role == n.Spec.Role && (n.Annotations[joinAnnot] != "" || n.Spec.Keys == "")
 	reply(w, map[string]any{"node": infoOf(&n), "yaml": string(y), "spec": string(spec), "signer": c.Spec.Roles[n.Spec.Role].Signer,
 		"join": join, "keys": slices.Sorted(maps.Keys(k.Net.Import)),
-		"operatorKey": kept, "genesisOperator": s.genesisOperator(ctx, ns, name) != nil, "relay": n.Annotations[relayAnnot]}, nil)
+		"operatorKey": kept, "genesisOperator": s.genesisOperator(ctx, ns, name) != nil, "relay": n.Annotations[relayAnnot],
+		"transfer": s.transferInfo(ctx, &n)}, nil)
 }
 
 // setNodeSpec: the node's spec, edited as YAML; the operator applies it. Chain, role and server
@@ -498,6 +499,10 @@ func (s *Server) setNodeSpec(w http.ResponseWriter, r *http.Request) {
 	var spec v1.NodeSpec
 	if err := yaml.UnmarshalStrict([]byte(in.YAML), &spec); err != nil {
 		bad(w, err.Error())
+		return
+	}
+	if why := transferBusy(&n); why != "" {
+		bad(w, why)
 		return
 	}
 	if spec.Chain != n.Spec.Chain || spec.Role != n.Spec.Role || spec.Host != n.Spec.Host {

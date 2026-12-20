@@ -40,6 +40,10 @@ const (
 	AnnRelease  = "node-man.io/release"
 	AnnRestart  = "node-man.io/restart"
 	maintenance = "maintenance"
+	// AnnStop: the node has no pod at all while this is set (its last changes are being copied to
+	// another server: internal/ui/transfer.go). Moving: how such a node is held.
+	AnnStop = "node-man.io/stop"
+	Moving  = "moving to another server"
 )
 
 type Reconciler struct {
@@ -113,7 +117,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	oldPhase := n.Status.Phase
-	r.observe(ctx, &n, &c, peers)
+	if _, stop := n.Annotations[AnnStop]; stop {
+		n.Status.Phase, n.Status.Held = "Held", Moving
+	} else {
+		r.observe(ctx, &n, &c, peers)
+	}
 	r.health(ctx, &n, &c, nodes.Items, oldPhase)
 	if err := r.rollout(ctx, &n, &c, nodes.Items); err != nil {
 		return ctrl.Result{}, err
@@ -193,9 +201,12 @@ func (r *Reconciler) apply(ctx context.Context, n *v1.Node, c *v1.Chain) error {
 
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: n.Name, Namespace: n.Namespace}}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
-		one := int32(1) // never more: two copies of a validator double-sign
+		pods := int32(1) // never more: two copies of a validator double-sign
+		if _, stop := n.Annotations[AnnStop]; stop {
+			pods = 0
+		}
 		sts.Labels = labels
-		sts.Spec.Replicas = &one
+		sts.Spec.Replicas = &pods
 		sts.Spec.ServiceName = n.Name
 		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
 		if sts.CreationTimestamp.IsZero() { // immutable once made

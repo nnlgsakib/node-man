@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type Endpoint, type Network, type NodeInfo, type Server, type Snapshot, type Upgrade } from '../api';
-import { Confirm, Dialog, Icon, Status, StreamLog, ago, phaseOf, usePoll } from '../ui';
+import { Confirm, Dialog, Icon, Status, StreamLog, ago, bytes, phaseOf, usePoll } from '../ui';
 import { Chain } from './Chain';
 import { Publish } from './Publish';
 import { NodePage } from './Node';
@@ -71,19 +71,20 @@ function Nodes({ ns, net, reload }: { ns: string; net: Network; reload: () => vo
                   <div className="row" style={{ gap: 6 }}>
                     {n.ValidatorStatus && <span className="tag">{n.ValidatorStatus}</span>}
                     {n.Role === 'validator' && !n.ValidatorStatus && <a className="tag warn" href={`#/n/${ns}/node/${n.Name}`}>setup not finished</a>}
+                    {n.Moving && <a className="tag warn" href={`#/n/${ns}/node/${n.Name}`}>moving to {n.Moving}</a>}
                     {n.Outdated && <span className="tag warn">waiting to restart</span>}
                     {n.PendingUpgrade && <span className="tag warn">upgrade {n.PendingUpgrade}</span>}
                     {(n.Alerts ?? []).map((a) => <span key={a} className="tag bad">{a}</span>)}
                   </div>
                 </td>
                 <td className="actions">
-                  {down(n.Host) && <button className="btn icon ghost" title="Move to another server" aria-label={`Move ${n.Name} to another server`} onClick={() => setMoving(n)}><Icon name="move" /></button>}
+                  {!n.Moving && <button className="btn icon ghost" title="Move to another server" aria-label={`Move ${n.Name} to another server`} onClick={() => setMoving(n)}><Icon name="move" /></button>}
                   <button className="btn icon ghost" title="Logs" aria-label={`Logs of ${n.Name}`} onClick={() => setLogs(n.Name)}><Icon name="logs" /></button>
                   <button className="btn icon ghost" title="Restart" aria-label={`Restart ${n.Name}`} onClick={() => setAsk({ node: n, what: 'restart' })}><Icon name="restart" /></button>
                   {n.Hold
                     ? <button className="btn icon ghost" title="Start again" aria-label={`Start ${n.Name} again`} onClick={() => act(n.Name, 'unhold')}><Icon name="play" /></button>
                     : <button className="btn icon ghost" title="Stop for maintenance" aria-label={`Stop ${n.Name} for maintenance`} onClick={() => setAsk({ node: n, what: 'hold' })}><Icon name="pause" /></button>}
-                  {n.Phase === 'Held' && !n.Hold && <button className="btn icon ghost" title="Release the safety stop" aria-label={`Release ${n.Name}`} onClick={() => act(n.Name, 'release')}><Icon name="unlock" /></button>}
+                  {n.Phase === 'Held' && !n.Hold && !n.Moving && <button className="btn icon ghost" title="Release the safety stop" aria-label={`Release ${n.Name}`} onClick={() => act(n.Name, 'release')}><Icon name="unlock" /></button>}
                   <button className="btn icon ghost" title="Delete" aria-label={`Delete ${n.Name}`} onClick={() => { setWipe(false); setAsk({ node: n, what: 'delete' }); }}><Icon name="trash" /></button>
                 </td>
               </tr>
@@ -387,9 +388,49 @@ function Manage({ ns, onGone }: { ns: string; onGone: () => void }) {
   );
 }
 
-// MoveNode: a node off a dead server. Its data stayed on that disk: it starts again elsewhere,
+// MoveNode: a node to another server: with its data while its server runs, else off the dead one.
+export function MoveNode(p: { ns: string; net: Network; node: NodeInfo; servers: Server[]; onClose: () => void }) {
+  return p.servers.some((s) => s.Name === p.node.Host && !s.Ready) ? <MoveOff {...p} /> : <TransferNode {...p} />;
+}
+
+// TransferNode: to another running server, data and keys along.
+function TransferNode({ ns, net, node, servers, onClose }: { ns: string; net: Network; node: NodeInfo; servers: Server[]; onClose: () => void }) {
+  const val = node.Role === 'validator';
+  const [host, setHost] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const size = Number(node.Fields?.dataBytes ?? 0);
+  const to = servers.filter((s) => s.Ready && !s.Cordoned && s.Name !== node.Host);
+  const few = net.nodes.filter((n) => n.Role === 'validator').length < 4;
+  const go = async () => {
+    setBusy(true); setErr('');
+    try { await api.post(`/api/networks/${ns}/nodes/${node.Name}/transfer`, { Host: host }); onClose(); location.hash = `#/n/${ns}/node/${node.Name}`; }
+    catch (e) { setErr((e as Error).message); setBusy(false); }
+  };
+  return (
+    <Dialog title={`Move ${node.Name} to another server`} onClose={onClose} footer={<>
+      <button className="btn ghost" onClick={onClose}>Cancel</button>
+      <button className="btn primary" onClick={go} disabled={busy || !host}>Move node</button>
+    </>}>
+      <p>{node.Name} moves with everything it has: chain data{size > 0 && ` (${bytes(size)})`}, keys and settings. It keeps running on {node.Host} while the data is copied, then stops for the last changes, usually under a minute.</p>
+      <label className="field">New server
+        <select value={host} onChange={(e) => setHost(e.target.value)}>
+          <option value="">Choose a server</option>
+          {to.map((s) => <option key={s.Name} value={s.Name}>{s.Name} ({s.Nodes?.length ?? 0} nodes, {bytes(Math.max(0, s.Disk - s.DiskUsed))} free)</option>)}
+        </select>
+      </label>
+      {to.length === 0 && <p className="note">No other server is up and takes nodes: add one under Servers.</p>}
+      {val && <p className="note">{few
+        ? 'With fewer than 4 validators the chain stands still while this one is stopped, then goes on.'
+        : 'It misses the blocks made while it is stopped. It cannot sign twice: it is fully stopped here before it starts there, and its signing record moves along.'}</p>}
+      {err && <p className="error" role="alert">{err}</p>}
+    </Dialog>
+  );
+}
+
+// MoveOff: a node off a dead server. Its data stayed on that disk: it starts again elsewhere,
 // best from a copy of another node's data. A validator needs the old server off for good.
-export function MoveNode({ ns, net, node, servers, onClose }: { ns: string; net: Network; node: NodeInfo; servers: Server[]; onClose: () => void }) {
+function MoveOff({ ns, net, node, servers, onClose }: { ns: string; net: Network; node: NodeInfo; servers: Server[]; onClose: () => void }) {
   const val = node.Role === 'validator';
   const [host, setHost] = useState('');
   const sources = net.nodes.filter((n) => n.Role !== 'validator' && n.Phase === 'Running' && n.Name !== node.Name);
