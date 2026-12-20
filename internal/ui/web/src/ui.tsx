@@ -6,6 +6,7 @@ const paths: Record<string, string> = {
   server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01',
   network: 'M12 3v6M5 21v-4h14v4M12 9a3 3 0 1 0 0 .01M5 17v-2a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2',
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  gauge: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
   plus: 'M12 5v14M5 12h14',
   restart: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
   pause: 'M8 5v14M16 5v14',

@@ -181,7 +181,7 @@ func (s *Server) buildTx(ctx context.Context, jc *joinCtx) (*regTx, error) {
 		}
 		args = append(args, x)
 	}
-	out, err := s.execIn(ctx, jc.n.Namespace, jc.n.Name+"-0", args)
+	out, err := s.execIn(ctx, jc.n.Namespace, jc.n.Name+"-0", "node", args)
 	if err != nil {
 		return nil, err
 	}
@@ -264,9 +264,9 @@ func hexOf(dec string) string {
 }
 
 // execIn runs a command in a node's pod, container "node".
-func (s *Server) execIn(ctx context.Context, ns, pod string, cmd []string) ([]byte, error) {
+func (s *Server) execIn(ctx context.Context, ns, pod, container string, cmd []string) ([]byte, error) {
 	req := s.cs.CoreV1().RESTClient().Post().Resource("pods").Namespace(ns).Name(pod).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{Container: "node", Command: cmd, Stdout: true, Stderr: true}, scheme.ParameterCodec)
+		VersionedParams(&corev1.PodExecOptions{Container: container, Command: cmd, Stdout: true, Stderr: true}, scheme.ParameterCodec)
 	ex, err := remotecommand.NewWebSocketExecutor(s.cfg, "GET", req.URL().String())
 	if err != nil {
 		return nil, err
@@ -540,7 +540,7 @@ func (s *Server) nodeKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	files := map[string][]byte{}
 	for f, path := range k.Net.Import {
-		if b, err := s.execIn(ctx, ns, name+"-0", []string{"cat", c.Spec.Home + "/" + path}); err == nil {
+		if b, err := s.execIn(ctx, ns, name+"-0", "node", []string{"cat", c.Spec.Home + "/" + path}); err == nil {
 			files[name+"/"+f] = b
 		}
 	}

@@ -241,7 +241,7 @@ The label keeps ports 80 and 443 on the edge server only (other servers' ports s
 Download the release bundle (CRDs, operator, dashboard; images pinned to the release):
 
 ```bash
-gh release download v0.5.9 -R nnlgsakib/node-man -p node-man.yaml
+gh release download v0.5.10 -R nnlgsakib/node-man -p node-man.yaml
 ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml
 ssh root@203.0.113.1 kubectl -n node-man get pods
 # node-man-...      1/1 Running     (the operator)
@@ -308,7 +308,8 @@ Set them there by hand only when new servers must reach the control plane at ano
 |---|---|
 | **Overview** | every server as a row with its nodes lit by state (green running, amber catching up, red down, violet stopped); CPU, memory, disk; a card per network with its height |
 | **Servers** | add, inspect (usage over the last hour, its nodes), stop new nodes on one, remove |
-| **Network** (left menu) | tabs Nodes, Chain (joining, domain, exports), Explorer, Public endpoints, Software, Events, Manage |
+| **Resources** | what each node, explorer part, faucet and system part uses: CPU, memory, disk, network |
+| **Network** (left menu) | tabs Nodes, Chain (joining, domain, exports), Explorer, Resources, Public endpoints, Software, Events, Manage |
 | **New network** (+ in the menu) | create a network |
 | **Settings** | dashboard address, joining new servers, your password |
 
@@ -351,6 +352,22 @@ chrony) is on: block times need correct clocks; a clock off by more than 2 s is 
 | see its usage, nodes, pods | Servers → the server |
 | stop new nodes landing on it (maintenance, before removal) | server page → **Stop new nodes here** (undo: **Allow new nodes**) |
 | remove it from the cluster | server page → **Remove** (type its name). Refused while a node is placed on it: move or delete those first. Its other workloads move elsewhere. The first server cannot be removed |
+
+**What uses a server.** **Resources** (left menu) shows every server as a bar, split by what runs
+on it: chain nodes, the explorer's database, indexer, website and verifier, the faucet, node-man's
+own parts, and the system (Linux, Kubernetes). The thin line above it is how full the server is.
+Switch between CPU, memory, disk and network; the list below ranks everything by it, with the last
+hour as a line. Point at a block or a line for the figures, click a block to open the node or
+explorer. The same view is on each server's page, each network's **Resources** tab and, for one
+node, on the node's page.
+
+- Figures are measured every 30 seconds and kept for an hour, in the dashboard's memory: updating
+  node-man starts them over. For longer history: Grafana (section 11).
+- Memory is what cannot be freed at once, without the files Linux caches. CPU is in cores: `1.50 cores`
+  is one and a half processors busy.
+- Disk is the chain data of nodes, and the database of the explorer (measured every 10 minutes;
+  "–" in its first minute).
+- Network is each part's own traffic, also between parts on the same server.
 
 A server that goes offline shows **Not ready**; its nodes show **down: node unreachable** and
 come back by themselves when it does.
@@ -747,7 +764,7 @@ On the first server, as root:
 
 ```bash
 curl -fsSL https://github.com/nnlgsakib/node-man/releases/latest/download/update.sh | bash
-bash update.sh v0.5.9          # or a given release (the script from that release)
+bash update.sh v0.5.10          # or a given release (the script from that release)
 ```
 
 It shows the running and the new version, applies the release's `node-man.yaml` and waits for the
@@ -757,8 +774,8 @@ Their supervisor (node-man's part in each node pod) moves to the new version at 
 chain-software upgrade (section 10), which restarts it anyway. Settings, keys and the account stay:
 they are in Secrets.
 
-From a PC instead: `gh release download v0.5.9 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
-`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.9 an update restarted the node
+From a PC instead: `gh release download v0.5.10 -R nnlgsakib/node-man -p node-man.yaml --clobber`, then
+`ssh root@203.0.113.1 kubectl apply -f - < node-man.yaml`. Before v0.5.3 an update restarted the node
 pods, one at a time, without stopping the chain.
 
 ---

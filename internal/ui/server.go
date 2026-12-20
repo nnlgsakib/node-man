@@ -61,7 +61,7 @@ func Run(ctx context.Context) error {
 		ns = "node-man"
 	}
 	s := &Server{c: c, cs: cs, cfg: cfg, ns: ns, image: os.Getenv("NODE_MAN_IMAGE"),
-		a: &auth{c: c, ns: ns, fails: map[string][]time.Time{}, used: map[int64]bool{}, open: os.Getenv("NODE_MAN_UI_NO_LOGIN") == "1"}, res: &resources{hist: map[string][]sample{}}}
+		a: &auth{c: c, ns: ns, fails: map[string][]time.Time{}, used: map[int64]bool{}, open: os.Getenv("NODE_MAN_UI_NO_LOGIN") == "1"}, res: &resources{hist: map[string][]sample{}, trends: map[appID]*trend{}}}
 	if err := s.a.load(ctx); err != nil {
 		return err
 	}
@@ -69,6 +69,7 @@ func Run(ctx context.Context) error {
 		log.Printf("WARNING: NODE_MAN_UI_NO_LOGIN=1: no login and no password checks. For test clusters only: anyone who reaches this dashboard controls every network and can export every key")
 	}
 	go s.res.run(ctx, s)
+	go s.res.disks(ctx, s)
 	go s.tunnelLoop(ctx)
 	go s.joinLoop(ctx)
 
@@ -80,6 +81,7 @@ func Run(ctx context.Context) error {
 		"GET /api/servers/{name}/firewall":                         s.firewall,
 		"PUT /api/servers/{name}/firewall":                         s.setFirewall,
 		"DELETE /api/servers/{name}":                               s.removeServer,
+		"GET /api/usage":                                           s.usageAll,
 		"GET /api/networks":                                        s.networks,
 		"POST /api/networks":                                       s.createNetwork,
 		"GET /api/networks/{ns}":                                   s.network,

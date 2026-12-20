@@ -3,6 +3,7 @@ import { api, mode, type Network, type NodeInfo, type Server } from '../api';
 import { Confirm, Copy, Dialog, Icon, Status, ago, phaseOf, usePoll, useReauth } from '../ui';
 import { KeyExport } from './Chain';
 import { Logs, MoveNode } from './Network';
+import { NodeUsage } from './Resources';
 
 interface NodeDetail {
   node: NodeInfo; yaml: string; spec: string; signer: boolean; join: boolean; keys: string[]; operatorKey: boolean; genesisOperator: boolean; relay: string;
@@ -55,6 +56,8 @@ export function NodePage({ ns, name, net, reload }: { ns: string; name: string; 
       </div>
 
       {d.data.join && <Setup ns={ns} name={name} onKeys={() => setAsk('keys')} />}
+
+      <NodeUsage ns={ns} name={name} />
 
       <div className="panel">
         <div className="phead"><h2>State</h2><span className="note">{n.Held || ago(n.Since)}</span></div>

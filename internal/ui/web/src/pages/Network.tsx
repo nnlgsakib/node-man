@@ -5,8 +5,9 @@ import { Chain } from './Chain';
 import { Publish } from './Publish';
 import { NodePage } from './Node';
 import { NodeWizard } from './NodeWizard';
+import { Usage } from './Resources';
 
-const tabs = [['nodes', 'Nodes'], ['chain', 'Chain'], ['explorer', 'Explorer'], ['endpoints', 'Public endpoints'], ['software', 'Software'], ['events', 'Events'], ['manage', 'Manage']];
+const tabs = [['nodes', 'Nodes'], ['chain', 'Chain'], ['explorer', 'Explorer'], ['resources', 'Resources'], ['endpoints', 'Public endpoints'], ['software', 'Software'], ['events', 'Events'], ['manage', 'Manage']];
 
 export function NetworkPage({ ns, tab, node, onGone }: { ns: string; tab: string; node?: string; onGone: () => void }) {
   const net = usePoll<Network>(`/api/networks/${ns}`, 5000);
@@ -29,6 +30,7 @@ export function NetworkPage({ ns, tab, node, onGone }: { ns: string; tab: string
       {n && boot && <NodeWizard ns={ns} net={n} bootstrap onClose={() => setBoot(false)} onMade={(x) => { setBoot(false); net.reload(); location.hash = `#/n/${ns}/node/${x}`; }} />}
       {n && tab === 'node' && node && <NodePage ns={ns} name={node} net={n} reload={net.reload} />}
       {n && tab === 'explorer' && <Explorer ns={ns} net={n} />}
+      {n && tab === 'resources' && <Usage network={ns} />}
       {n && tab === 'endpoints' && <Endpoints ns={ns} net={n} reload={net.reload} />}
       {n && tab === 'software' && <Software ns={ns} net={n} reload={net.reload} />}
       {n && tab === 'events' && <Events net={n} />}

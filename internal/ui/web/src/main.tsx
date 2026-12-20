@@ -10,6 +10,7 @@ import { Icon, usePoll } from './ui';
 import { Gate } from './pages/Gate';
 import { Overview } from './pages/Overview';
 import { Servers, ServerPage } from './pages/Servers';
+import { Resources } from './pages/Resources';
 import { NetworkPage } from './pages/Network';
 import { NewNetwork } from './pages/NewNetwork';
 import { Settings } from './pages/Settings';
@@ -46,6 +47,7 @@ function Console() {
   let page;
   if (r[0] === 'servers' && r[1]) page = <ServerPage name={r[1]} />;
   else if (r[0] === 'servers') page = <Servers />;
+  else if (r[0] === 'resources') page = <Resources />;
   else if (r[0] === 'new') page = <NewNetwork onMade={() => nets.reload()} />;
   else if (r[0] === 'n' && r[1]) page = <NetworkPage ns={r[1]} tab={r[2] || 'nodes'} node={r[3]} onGone={() => nets.reload()} />;
   else if (r[0] === 'settings') page = <Settings />;
@@ -56,6 +58,7 @@ function Console() {
         <div className="brand"><Icon name="mark" size={22} /><span>node-man</span></div>
         <a href="#/" className={r.length === 0 ? 'on' : ''}><Icon name="grid" />Overview</a>
         <a href="#/servers" className={on('/servers') ? 'on' : ''}><Icon name="server" />Servers</a>
+        <a href="#/resources" className={on('/resources') ? 'on' : ''}><Icon name="gauge" />Resources</a>
         <div className="group">Networks
           <a href="#/new" className="btn icon ghost" aria-label="New network" title="New network" style={{ padding: 0, minHeight: 28, width: 28, justifyContent: 'center' }}><Icon name="plus" size={16} /></a>
         </div>

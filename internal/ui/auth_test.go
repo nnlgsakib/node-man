@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -40,8 +41,11 @@ func testAuth(t *testing.T) *auth {
 
 func code(d int64) string { return totpAt(testTOTP, time.Now().Unix()/30+d) }
 
-// The cases that said "wrong password or code" before, each with its own answer now.
-func TestVerify(t *testing.T) {
+// The cases that said "wrong password or code" before, each with its own answer now. On a fake
+// clock: wrong tries wait, and a code's 30 seconds must not end in between.
+func TestVerify(t *testing.T) { synctest.Test(t, testVerify) }
+
+func testVerify(t *testing.T) {
 	a := testAuth(t)
 	if why := a.verify("ip", "nope", code(0)); !strings.HasPrefix(why, "wrong password") {
 		t.Fatalf("wrong password: %q", why)

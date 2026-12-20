@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, type Server } from '../api';
 import { Confirm, Dialog, Icon, Meter, Spark, Status, StreamLog, bytes, cores, phaseOf, usePoll } from '../ui';
 import { Rack } from './Overview';
+import { Usage } from './Resources';
 
 export function Servers() {
   const servers = usePoll<Server[]>('/api/servers', 15000);
@@ -137,6 +138,7 @@ export function ServerPage({ name }: { name: string }) {
           </table>
         ) : <div className="empty">No nodes here yet. Add one from a network's Nodes tab.</div>}
       </section>
+      <Usage server={name} />
       <Firewall name={name} />
       {ask === 'remove' && (
         <Confirm title={`Remove ${name}`} action="Remove server" danger typed={name} onClose={() => setAsk(null)}

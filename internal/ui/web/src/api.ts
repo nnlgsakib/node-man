@@ -61,6 +61,13 @@ export interface Server {
   CPU: number; Mem: number; CPUUsed: number; MemUsed: number; Disk: number; DiskUsed: number;
   Nodes: Slot[] | null; Pods: number; History: Sample[] | null;
 }
+// App: one thing that runs on a server and what it uses now (cores, bytes, bytes per second; Disk -1: not known).
+export interface App {
+  Namespace: string; Name: string; Server: string; Role: string;
+  Kind: 'node' | 'explorer' | 'faucet' | 'node-man' | 'system';
+  CPU: number; Mem: number; Disk: number; Rx: number; Tx: number;
+  Trend?: { T: number[]; CPU: number[]; Mem: number[]; Net: number[] };
+}
 export interface Endpoint { name: string; host: string; role: string; port: string }
 export interface Upgrade { name: string; image: string; mode: 'rolling' | 'at-height'; height?: number }
 export interface NetSummary {

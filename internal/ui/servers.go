@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"sort"
@@ -32,12 +33,19 @@ type sample struct {
 	CPU, Mem, Disk float64 // percent used
 }
 
-type usage struct{ CPU, Mem, Disk, DiskCap float64 }
+type usage struct {
+	CPU, Mem, Disk, DiskCap float64
+	Reporting               bool // its kubelet answered in the last round
+}
 
 type resources struct {
-	mu   sync.Mutex
-	hist map[string][]sample
-	now  map[string]usage
+	mu      sync.Mutex
+	hist    map[string][]sample
+	now     map[string]usage
+	apps    map[appID]*app // what runs on the servers (usage.go)
+	trends  map[appID]*trend
+	volumes map[string]float64  // bytes by namespace/claim
+	net     map[string]netCount // last round, by pod UID; only sample uses it
 }
 
 func (r *resources) run(ctx context.Context, s *Server) {
@@ -69,20 +77,52 @@ func (r *resources) sample(ctx context.Context, s *Server) {
 			now[it.Metadata.Name] = usage{CPU: cpu.AsApproximateFloat64(), Mem: mem.AsApproximateFloat64()}
 		}
 	}
-	for _, n := range nodes.Items {
-		var st struct {
-			Node struct {
-				Fs struct{ CapacityBytes, UsedBytes float64 }
-			}
-		}
-		u := now[n.Name]
-		if b, err := s.cs.CoreV1().RESTClient().Get().Resource("nodes").Name(n.Name).SubResource("proxy").Suffix("stats/summary").DoRaw(ctx); err == nil && json.Unmarshal(b, &st) == nil {
-			u.Disk, u.DiskCap = st.Node.Fs.UsedBytes, st.Node.Fs.CapacityBytes
-		}
-		now[n.Name] = u
+	var pods corev1.PodList
+	var nm v1.NodeList
+	s.c.List(ctx, &pods)
+	s.c.List(ctx, &nm)
+	byName := map[string]*corev1.Pod{}
+	for i := range pods.Items {
+		byName[pods.Items[i].Namespace+"/"+pods.Items[i].Name] = &pods.Items[i]
 	}
+	// every server at once: one that is down must not hold up the others
+	type summary struct {
+		Node struct {
+			Fs struct{ CapacityBytes, UsedBytes float64 }
+		}
+		Pods []podStat
+	}
+	stats := make([]*summary, len(nodes.Items))
+	var wg sync.WaitGroup
+	for i, n := range nodes.Items {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			var st summary
+			if b, err := s.cs.CoreV1().RESTClient().Get().Resource("nodes").Name(n.Name).SubResource("proxy").Suffix("stats/summary").DoRaw(ctx); err == nil && json.Unmarshal(b, &st) == nil {
+				stats[i] = &st
+			}
+		})
+	}
+	wg.Wait()
+	disk := map[string]float64{}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	maps.Copy(disk, r.volumes)
+	nodeData(nm.Items, disk)
+	all, counts := map[appID]*app{}, map[string]netCount{}
+	for i, n := range nodes.Items {
+		st := stats[i]
+		if st == nil {
+			continue
+		}
+		u := now[n.Name]
+		u.Disk, u.DiskCap, u.Reporting = st.Node.Fs.UsedBytes, st.Node.Fs.CapacityBytes, true
+		now[n.Name] = u
+		maps.Copy(all, apps(n.Name, st.Pods, byName, disk, r.net, counts))
+	}
+	r.net = counts
+	r.keep(all, time.Now().Unix())
 	r.now = now
 	for _, n := range nodes.Items {
 		u := now[n.Name]
